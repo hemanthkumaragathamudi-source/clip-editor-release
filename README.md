@@ -1,17 +1,34 @@
-# clip_editor
+# Clip Editor
 
-A new Flutter project.
+Clip Editor is a Windows desktop media-editing application under development, built with Flutter and Dart.
 
-## Getting Started
+## Project goals
 
-This project is a starting point for a Flutter application.
+- Select and inspect local video files.
+- Use AI APIs to transcribe speech and suggest interesting video highlights.
+- Let users review, select, and approve clips before export.
+- Process media locally with FFmpeg.
+- Keep development and AI processing within a ₹0 budget using free tools and eligible free API tiers.
 
-A few resources to get you started if this is your first Flutter project:
+## Planned technology stack
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+- **Desktop UI:** Flutter and Dart
+- **Backend:** Python
+- **Speech transcription:** Whisper through an eligible free-tier API
+- **Media processing:** FFmpeg
+- **Source control and coding workflow:** Git, GitHub, and Google Jules
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## Development status
+
+The initial Flutter Windows desktop application has been created and runs locally. AI integration, clip selection, and video export are planned development milestones.
+
+## Project principles
+
+- Never export clips without explicit user approval.
+- Never modify the original source video.
+- Never silently switch to paid API usage.
+- Keep API keys and secrets out of source control.
+
+## License
+
+No license has been selected yet.
