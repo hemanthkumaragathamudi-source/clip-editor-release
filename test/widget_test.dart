@@ -1,30 +1,41 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:clip_editor/main.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
+  testWidgets('Clip Editor UI initial state smoke test', (
+    WidgetTester tester,
+  ) async {
     // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+    await tester.pumpWidget(const ClipEditorApp());
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+    // Verify app title
+    expect(find.text('Clip Editor'), findsOneWidget);
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
+    // Verify initial empty states
+    expect(find.text('No video selected. (Placeholder UI)'), findsOneWidget);
+    expect(
+      find.text(
+        'No segments available. Select a video to see illustrative candidates.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('0 clips selected'), findsOneWidget);
+    expect(find.text('No clips exported yet.'), findsOneWidget);
+
+    // Verify Select Video button is present
+    expect(find.widgetWithText(ElevatedButton, 'Select Video'), findsOneWidget);
+
+    // Tap the 'Select Video' button and trigger a frame.
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Select Video'));
     await tester.pump();
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    // Verify dummy data is loaded
+    expect(find.text('File: example_interview.mp4'), findsOneWidget);
+    expect(
+      find.text('Introduction to Flutter (02:15 - 05:40)'),
+      findsOneWidget,
+    );
   });
 }
