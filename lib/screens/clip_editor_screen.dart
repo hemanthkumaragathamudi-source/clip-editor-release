@@ -7,6 +7,7 @@ import '../widgets/video_input_section.dart';
 import '../widgets/candidate_segments_section.dart';
 import '../widgets/export_controls_section.dart';
 import '../widgets/completed_clips_section.dart';
+import '../services/backend_service.dart';
 
 class ClipEditorScreen extends StatefulWidget {
   const ClipEditorScreen({super.key});
@@ -21,6 +22,8 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   late final Player player;
   late final VideoController controller;
 
+  final BackendService _backendService = BackendService();
+
   List<Segment> _candidateSegments = [];
   final Set<String> _selectedSegmentIds = {};
   final List<String> _completedClips = [];
@@ -31,11 +34,20 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
     MediaKit.ensureInitialized();
     player = Player();
     controller = VideoController(player);
+    _initBackend();
+  }
+
+  Future<void> _initBackend() async {
+    await _backendService.startBackend();
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   @override
   void dispose() {
     player.dispose();
+    _backendService.stopBackend();
     super.dispose();
   }
 
@@ -131,6 +143,33 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
       appBar: AppBar(
         title: const Text('Clip Editor'),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16.0),
+            child: Center(
+              child: Row(
+                children: [
+                  Icon(
+                    _backendService.isHealthy
+                        ? Icons.check_circle
+                        : Icons.error,
+                    color: _backendService.isHealthy
+                        ? Colors.green
+                        : Colors.red,
+                    size: 16,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    _backendService.isHealthy
+                        ? 'Backend Connected'
+                        : 'Backend Disconnected',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
       body: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
