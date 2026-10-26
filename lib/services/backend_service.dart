@@ -12,6 +12,12 @@ class BackendService {
   bool get isHealthy => _isHealthy;
   int? get port => _port;
 
+  @visibleForTesting
+  set portForTesting(int p) {
+    _port = p;
+    _isHealthy = true;
+  }
+
   Future<void> startBackend() async {
     // Attempt to start the backend on a free port
     try {
@@ -61,6 +67,27 @@ class BackendService {
       _backendProcess!.kill();
       _backendProcess = null;
       _isHealthy = false;
+    }
+  }
+
+  // Exposed for testing
+  Future<Map<String, dynamic>> transcribeVideo(String path) async {
+    if (_port == null || !_isHealthy) {
+      throw Exception('Backend is not available');
+    }
+
+    final uri = Uri.parse('http://127.0.0.1:$_port/transcribe');
+    final response = await http.post(
+      uri,
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'file_path': path}),
+    );
+
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    } else {
+      final errorBody = jsonDecode(response.body);
+      throw Exception(errorBody['detail'] ?? 'Failed to transcribe video');
     }
   }
 

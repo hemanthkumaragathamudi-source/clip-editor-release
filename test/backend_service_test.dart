@@ -79,4 +79,90 @@ void main() {
       expect(service.isHealthy, isFalse);
     });
   });
+
+  group('BackendService transcribeVideo Tests', () {
+    HttpServer? server;
+    int port = 0;
+    late BackendService service;
+
+    setUp(() async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      port = server!.port;
+      service = BackendService();
+
+      // Need to simulate a healthy state by forcing checkHealth to succeed once
+      server!.listen((HttpRequest request) async {
+        if (request.uri.path == '/health') {
+          request.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'status': 'ok'}))
+            ..close();
+        } else if (request.uri.path == '/transcribe') {
+          // Read request body
+          final content = await utf8.decoder.bind(request).join();
+          final data = jsonDecode(content);
+
+          if (data['file_path'] == 'valid.mp4') {
+            request.response
+              ..statusCode = 200
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode({
+                  'segments': [
+                    {
+                      'id': 'seg_1',
+                      'start_time': 10.0,
+                      'end_time': 20.0,
+                      'topic': 'Topic',
+                      'summary': 'Summary',
+                      'key_points': ['Key 1'],
+                    },
+                  ],
+                }),
+              )
+              ..close();
+          } else {
+            request.response
+              ..statusCode = 400
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode({'detail': 'Invalid file'}))
+              ..close();
+          }
+        } else {
+          request.response
+            ..statusCode = 404
+            ..close();
+        }
+      });
+    });
+
+    tearDown(() async {
+      await server?.close(force: true);
+    });
+
+    test('transcribeVideo returns map on success', () async {
+      service.portForTesting = port;
+
+      final result = await service.transcribeVideo('valid.mp4');
+
+      expect(result, isA<Map<String, dynamic>>());
+      expect(result['segments'], isA<List<dynamic>>());
+      expect(result['segments'].length, 1);
+    });
+
+    test('transcribeVideo throws exception on failure', () async {
+      service.portForTesting = port;
+
+      expect(() => service.transcribeVideo('invalid.mp4'), throwsException);
+    });
+
+    test(
+      'transcribeVideo throws exception when backend is not available',
+      () async {
+        // Let it remain unhealthy with no port set
+        expect(() => service.transcribeVideo('valid.mp4'), throwsException);
+      },
+    );
+  });
 }
