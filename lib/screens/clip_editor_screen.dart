@@ -65,39 +65,68 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
       });
       player.open(Media(path));
 
-      // Illustrative logic to mock generating AI segments
-      setState(() {
-        _candidateSegments = [
-          Segment(
-            id: 'seg_1',
-            startTime: const Duration(minutes: 2, seconds: 15),
-            endTime: const Duration(minutes: 5, seconds: 40),
-            topic: 'Introduction to Flutter',
-            summary:
-                'Speaker explains the basic concepts of Flutter and its advantages.',
-            keyPoints: ['Cross-platform', 'Hot Reload', 'Widget tree'],
-          ),
-          Segment(
-            id: 'seg_2',
-            startTime: const Duration(minutes: 15, seconds: 20),
-            endTime: const Duration(minutes: 18, seconds: 10),
-            topic: 'State Management',
-            summary:
-                'A deep dive into managing state using Provider and Riverpod.',
-            keyPoints: [
-              'Provider',
-              'Riverpod',
-              'StatefulWidget vs StatelessWidget',
-            ],
-          ),
-        ];
-        _selectedSegmentIds.clear();
-      });
+      _candidateSegments.clear();
+      _selectedSegmentIds.clear();
     }
 
     setState(() {
       _isLoading = false;
     });
+  }
+
+  Future<void> _handleTranscribe() async {
+    if (_selectedVideoFilename == null) return;
+
+    setState(() {
+      _isLoading = true;
+    });
+
+    try {
+      final result = await _backendService.transcribeVideo(
+        _selectedVideoFilename!,
+      );
+
+      if (!mounted) return;
+
+      final segmentsData = result['segments'] as List<dynamic>;
+      final parsedSegments = segmentsData.map((data) {
+        final startSecs = (data['start_time'] as num).toDouble();
+        final endSecs = (data['end_time'] as num).toDouble();
+        return Segment(
+          id: data['id'] as String,
+          startTime: Duration(milliseconds: (startSecs * 1000).toInt()),
+          endTime: Duration(milliseconds: (endSecs * 1000).toInt()),
+          topic: data['topic'] as String,
+          summary: data['summary'] as String,
+          keyPoints: List<String>.from(data['key_points'] as List),
+        );
+      }).toList();
+
+      setState(() {
+        _candidateSegments = parsedSegments;
+        _selectedSegmentIds.clear();
+      });
+
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Transcription complete.')));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Transcription failed: $e'),
+            backgroundColor: Colors.red,
+            duration: const Duration(seconds: 5),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
+    }
   }
 
   void _handleSegmentSelectionChanged(String id, bool selected) {
@@ -187,10 +216,37 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
                   ),
                   if (_selectedVideoFilename != null)
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                      child: SizedBox(
-                        height: 300,
-                        child: Video(controller: controller),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16.0,
+                        vertical: 8.0,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            height: 300,
+                            child: Video(controller: controller),
+                          ),
+                          const SizedBox(height: 16),
+                          Center(
+                            child: ElevatedButton.icon(
+                              onPressed:
+                                  _isLoading || !_backendService.isHealthy
+                                  ? null
+                                  : _handleTranscribe,
+                              icon: _isLoading
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.transcribe),
+                              label: const Text('Transcribe Video'),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   CandidateSegmentsSection(
