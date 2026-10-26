@@ -1,23 +1,17 @@
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 
 class VideoInputSection extends StatelessWidget {
-  final String? videoFilename;
-  final Duration? videoDuration;
+  final String? filePath;
+  final bool isLoading;
   final VoidCallback onSelectVideo;
 
   const VideoInputSection({
     super.key,
-    this.videoFilename,
-    this.videoDuration,
+    this.filePath,
+    this.isLoading = false,
     required this.onSelectVideo,
   });
-
-  String _formatDuration(Duration duration) {
-    String twoDigits(int n) => n.toString().padLeft(2, '0');
-    final minutes = twoDigits(duration.inMinutes.remainder(60));
-    final seconds = twoDigits(duration.inSeconds.remainder(60));
-    return '$minutes:$seconds';
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -39,20 +33,25 @@ class VideoInputSection extends StatelessWidget {
                 ),
                 const SizedBox(width: 16.0),
                 Expanded(
-                  child: videoFilename != null
+                  child: isLoading
+                      ? const Align(
+                          alignment: Alignment.centerLeft,
+                          child: CircularProgressIndicator(),
+                        )
+                      : filePath != null
                       ? Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'File: $videoFilename',
+                              'File: ${p.basename(filePath!)}',
                               style: const TextStyle(
                                 fontWeight: FontWeight.bold,
                               ),
                             ),
-                            if (videoDuration != null)
-                              Text(
-                                'Duration: ${_formatDuration(videoDuration!)}',
-                              ),
+                            Text(
+                              'Path: $filePath',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
                           ],
                         )
                       : const Text(

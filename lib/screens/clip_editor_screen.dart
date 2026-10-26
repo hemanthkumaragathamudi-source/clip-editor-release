@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import '../models/segment.dart';
 import '../widgets/video_input_section.dart';
 import '../widgets/candidate_segments_section.dart';
@@ -14,42 +17,74 @@ class ClipEditorScreen extends StatefulWidget {
 
 class _ClipEditorScreenState extends State<ClipEditorScreen> {
   String? _selectedVideoFilename;
-  Duration? _selectedVideoDuration;
+  bool _isLoading = false;
+  late final Player player;
+  late final VideoController controller;
+
   List<Segment> _candidateSegments = [];
   final Set<String> _selectedSegmentIds = {};
   final List<String> _completedClips = [];
 
-  void _handleSelectVideo() {
-    // Illustrative logic to mock selecting a video and generating AI segments
-    setState(() {
-      _selectedVideoFilename = 'example_interview.mp4';
-      _selectedVideoDuration = const Duration(minutes: 45, seconds: 30);
+  @override
+  void initState() {
+    super.initState();
+    MediaKit.ensureInitialized();
+    player = Player();
+    controller = VideoController(player);
+  }
 
-      _candidateSegments = [
-        Segment(
-          id: 'seg_1',
-          startTime: const Duration(minutes: 2, seconds: 15),
-          endTime: const Duration(minutes: 5, seconds: 40),
-          topic: 'Introduction to Flutter',
-          summary:
-              'Speaker explains the basic concepts of Flutter and its advantages.',
-          keyPoints: ['Cross-platform', 'Hot Reload', 'Widget tree'],
-        ),
-        Segment(
-          id: 'seg_2',
-          startTime: const Duration(minutes: 15, seconds: 20),
-          endTime: const Duration(minutes: 18, seconds: 10),
-          topic: 'State Management',
-          summary:
-              'A deep dive into managing state using Provider and Riverpod.',
-          keyPoints: [
-            'Provider',
-            'Riverpod',
-            'StatefulWidget vs StatelessWidget',
-          ],
-        ),
-      ];
-      _selectedSegmentIds.clear();
+  @override
+  void dispose() {
+    player.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleSelectVideo() async {
+    setState(() {
+      _isLoading = true;
+    });
+
+    final result = await FilePicker.pickFile(type: FileType.video);
+
+    if (result != null && result.path != null) {
+      final path = result.path!;
+      setState(() {
+        _selectedVideoFilename = path;
+      });
+      player.open(Media(path));
+
+      // Illustrative logic to mock generating AI segments
+      setState(() {
+        _candidateSegments = [
+          Segment(
+            id: 'seg_1',
+            startTime: const Duration(minutes: 2, seconds: 15),
+            endTime: const Duration(minutes: 5, seconds: 40),
+            topic: 'Introduction to Flutter',
+            summary:
+                'Speaker explains the basic concepts of Flutter and its advantages.',
+            keyPoints: ['Cross-platform', 'Hot Reload', 'Widget tree'],
+          ),
+          Segment(
+            id: 'seg_2',
+            startTime: const Duration(minutes: 15, seconds: 20),
+            endTime: const Duration(minutes: 18, seconds: 10),
+            topic: 'State Management',
+            summary:
+                'A deep dive into managing state using Provider and Riverpod.',
+            keyPoints: [
+              'Provider',
+              'Riverpod',
+              'StatefulWidget vs StatelessWidget',
+            ],
+          ),
+        ];
+        _selectedSegmentIds.clear();
+      });
+    }
+
+    setState(() {
+      _isLoading = false;
     });
   }
 
@@ -107,10 +142,18 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
               child: Column(
                 children: [
                   VideoInputSection(
-                    videoFilename: _selectedVideoFilename,
-                    videoDuration: _selectedVideoDuration,
+                    filePath: _selectedVideoFilename,
+                    isLoading: _isLoading,
                     onSelectVideo: _handleSelectVideo,
                   ),
+                  if (_selectedVideoFilename != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                      child: SizedBox(
+                        height: 300,
+                        child: Video(controller: controller),
+                      ),
+                    ),
                   CandidateSegmentsSection(
                     segments: _candidateSegments,
                     selectedSegmentIds: _selectedSegmentIds,
