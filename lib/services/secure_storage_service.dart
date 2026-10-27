@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 abstract class SecureStorageService {
@@ -12,16 +13,29 @@ class DefaultSecureStorageService implements SecureStorageService {
 
   @override
   Future<String?> readApiKey() async {
-    return await _storage.read(key: _apiKeyKey);
+    try {
+      return await _storage.read(key: _apiKeyKey);
+    } catch (e) {
+      debugPrint('Secure storage read error: $e');
+      return null;
+    }
   }
 
   @override
   Future<void> writeApiKey(String key) async {
-    await _storage.write(key: _apiKeyKey, value: key);
+    try {
+      await _storage.write(key: _apiKeyKey, value: key);
+    } catch (e) {
+      debugPrint('Secure storage write error: $e');
+    }
   }
 
   @override
   Future<void> deleteApiKey() async {
-    await _storage.delete(key: _apiKeyKey);
+    try {
+      await _storage.delete(key: _apiKeyKey);
+    } catch (e) {
+      debugPrint('Secure storage delete error: $e');
+    }
   }
 }

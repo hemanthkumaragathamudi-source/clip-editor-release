@@ -97,6 +97,8 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   }
 
   Future<void> _handleSelectVideo() async {
+    await _saveApiKey();
+
     setState(() {
       _isLoading = true;
     });
@@ -119,16 +121,20 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   }
 
   Future<void> _handleTranscribe() async {
+    await _saveApiKey();
+
     if (_selectedVideoFilename == null) return;
 
     final apiKey = _apiKeyController.text.trim();
     if (apiKey.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please enter a Groq API Key before transcribing.'),
-          backgroundColor: Colors.orange,
-        ),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please enter a Groq API Key before transcribing.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
       return;
     }
 
@@ -246,6 +252,7 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
                     apiKeyController: _apiKeyController,
                     apiKeyFocusNode: _apiKeyFocusNode,
                     onClearApiKey: _clearApiKey,
+                    onApiKeyChanged: (_) => _saveApiKey(),
                   ),
                   if (_selectedVideoFilename != null)
                     Padding(
