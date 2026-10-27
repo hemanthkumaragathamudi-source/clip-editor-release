@@ -71,16 +71,24 @@ class BackendService {
   }
 
   // Exposed for testing
-  Future<Map<String, dynamic>> transcribeVideo(String path) async {
+  Future<Map<String, dynamic>> transcribeVideo(
+    String path, {
+    String? apiKey,
+  }) async {
     if (_port == null || !_isHealthy) {
       throw Exception('Backend is not available');
     }
 
     final uri = Uri.parse('http://127.0.0.1:$_port/transcribe');
+    final bodyData = {'file_path': path};
+    if (apiKey != null) {
+      bodyData['api_key'] = apiKey;
+    }
+
     final response = await http.post(
       uri,
       headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'file_path': path}),
+      body: jsonEncode(bodyData),
     );
 
     if (response.statusCode == 200) {

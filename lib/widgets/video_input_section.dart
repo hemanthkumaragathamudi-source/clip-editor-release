@@ -5,12 +5,14 @@ class VideoInputSection extends StatelessWidget {
   final String? filePath;
   final bool isLoading;
   final VoidCallback onSelectVideo;
+  final TextEditingController apiKeyController;
 
   const VideoInputSection({
     super.key,
     this.filePath,
     this.isLoading = false,
     required this.onSelectVideo,
+    required this.apiKeyController,
   });
 
   @override
@@ -22,6 +24,18 @@ class VideoInputSection extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text('Settings', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 16.0),
+            TextField(
+              controller: apiKeyController,
+              decoration: const InputDecoration(
+                labelText: 'Groq API Key',
+                border: OutlineInputBorder(),
+                hintText: 'Enter your Groq Whisper API Key',
+              ),
+              obscureText: true,
+            ),
+            const SizedBox(height: 24.0),
             Text('Video Input', style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 16.0),
             Row(
