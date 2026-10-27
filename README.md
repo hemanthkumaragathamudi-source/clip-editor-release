@@ -33,7 +33,7 @@ Clip Editor is a Windows desktop media-editing application under development, bu
    ```
 6. Obtain a free API key from [Groq](https://console.groq.com/).
 7. Run the application: `flutter run -d windows`.
-8. Supply the API key via the application's UI settings panel before transcribing.
+8. Supply the API key via the application's UI settings panel before transcribing. The API key is securely saved on your machine using Windows Credential Manager.
 
 ## Running Tests
 
