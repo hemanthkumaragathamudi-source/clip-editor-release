@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'screens/clip_editor_screen.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
   runApp(const ClipEditorApp());
 }
 

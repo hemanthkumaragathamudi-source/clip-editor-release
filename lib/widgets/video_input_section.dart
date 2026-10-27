@@ -8,6 +8,7 @@ class VideoInputSection extends StatelessWidget {
   final TextEditingController apiKeyController;
   final FocusNode apiKeyFocusNode;
   final VoidCallback onClearApiKey;
+  final ValueChanged<String>? onApiKeyChanged;
 
   const VideoInputSection({
     super.key,
@@ -17,6 +18,7 @@ class VideoInputSection extends StatelessWidget {
     required this.apiKeyController,
     required this.apiKeyFocusNode,
     required this.onClearApiKey,
+    this.onApiKeyChanged,
   });
 
   @override
@@ -33,6 +35,8 @@ class VideoInputSection extends StatelessWidget {
             TextField(
               controller: apiKeyController,
               focusNode: apiKeyFocusNode,
+              onChanged: onApiKeyChanged,
+              onSubmitted: (_) => apiKeyFocusNode.unfocus(),
               decoration: InputDecoration(
                 labelText: 'Groq API Key',
                 border: const OutlineInputBorder(),
