@@ -35,6 +35,19 @@ Clip Editor is a Windows desktop media-editing application under development, bu
 7. Run the application: `flutter run -d windows`.
 8. Supply the API key via the application's UI settings panel before transcribing.
 
+## Running Tests
+
+### Flutter Tests
+The `media_kit` library relies on native OS-specific binaries (e.g., `libmpv-2.dll` on Windows).
+To run the Flutter unit tests via `flutter test`, we utilize a Mock implementation `MockMediaPlayerService` which prevents `Cannot find libmpv-2.dll in your system %PATH%` errors and cleanly separates UI verification from native playback testing without requiring you to install additional DLLs onto your dev machine's PATH.
+
+### Backend Tests
+Python tests can be executed sequentially using `pytest`:
+```cmd
+cd backend
+python -m pytest test_main.py
+```
+
 ## Privacy & Rate Limits
 
 - **Privacy:** Media files are processed locally via FFmpeg. However, extracted audio is sent to the Groq API for transcription. Do not use this tool on sensitive or private videos.
