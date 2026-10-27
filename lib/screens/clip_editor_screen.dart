@@ -1,16 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
 import '../models/transcript_item.dart';
 import '../widgets/video_input_section.dart';
 import '../widgets/transcript_section.dart';
 import '../widgets/export_controls_section.dart';
 import '../widgets/completed_clips_section.dart';
 import '../services/backend_service.dart';
+import '../services/media_player_service.dart';
+import '../services/native_media_player_service.dart';
 
 class ClipEditorScreen extends StatefulWidget {
-  const ClipEditorScreen({super.key});
+  final MediaPlayerService? mediaPlayerService;
+
+  const ClipEditorScreen({super.key, this.mediaPlayerService});
 
   @override
   State<ClipEditorScreen> createState() => _ClipEditorScreenState();
@@ -19,8 +21,7 @@ class ClipEditorScreen extends StatefulWidget {
 class _ClipEditorScreenState extends State<ClipEditorScreen> {
   String? _selectedVideoFilename;
   bool _isLoading = false;
-  late final Player player;
-  late final VideoController controller;
+  late final MediaPlayerService _mediaPlayerService;
 
   final BackendService _backendService = BackendService();
   final TextEditingController _apiKeyController = TextEditingController();
@@ -31,9 +32,9 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   @override
   void initState() {
     super.initState();
-    MediaKit.ensureInitialized();
-    player = Player();
-    controller = VideoController(player);
+    _mediaPlayerService =
+        widget.mediaPlayerService ?? NativeMediaPlayerService();
+    _mediaPlayerService.initialize();
     _initBackend();
   }
 
@@ -46,7 +47,7 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
 
   @override
   void dispose() {
-    player.dispose();
+    _mediaPlayerService.dispose();
     _backendService.stopBackend();
     _apiKeyController.dispose();
     super.dispose();
@@ -64,7 +65,7 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
       setState(() {
         _selectedVideoFilename = path;
       });
-      player.open(Media(path));
+      _mediaPlayerService.open(path);
 
       _transcripts.clear();
     }
@@ -212,7 +213,7 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
                         children: [
                           SizedBox(
                             height: 300,
-                            child: Video(controller: controller),
+                            child: _mediaPlayerService.buildVideoWidget(),
                           ),
                           const SizedBox(height: 16),
                           Center(

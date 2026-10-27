@@ -1,16 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:media_kit/media_kit.dart';
 
-import 'package:clip_editor/main.dart';
+import 'package:clip_editor/services/mock_media_player_service.dart';
+import 'package:clip_editor/screens/clip_editor_screen.dart';
 
 void main() {
   testWidgets('Clip Editor UI initial state smoke test', (
     WidgetTester tester,
   ) async {
-    MediaKit.ensureInitialized();
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const ClipEditorApp());
+    // Build our app and trigger a frame using the Mock player.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ClipEditorScreen(mediaPlayerService: MockMediaPlayerService()),
+      ),
+    );
 
     // Verify app title
     expect(find.text('Clip Editor'), findsOneWidget);
