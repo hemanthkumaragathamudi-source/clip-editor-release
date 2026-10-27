@@ -2,9 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
-import '../models/segment.dart';
+import '../models/transcript_item.dart';
 import '../widgets/video_input_section.dart';
-import '../widgets/candidate_segments_section.dart';
+import '../widgets/transcript_section.dart';
 import '../widgets/export_controls_section.dart';
 import '../widgets/completed_clips_section.dart';
 import '../services/backend_service.dart';
@@ -23,9 +23,9 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   late final VideoController controller;
 
   final BackendService _backendService = BackendService();
+  final TextEditingController _apiKeyController = TextEditingController();
 
-  List<Segment> _candidateSegments = [];
-  final Set<String> _selectedSegmentIds = {};
+  List<TranscriptItem> _transcripts = [];
   final List<String> _completedClips = [];
 
   @override
@@ -48,6 +48,7 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   void dispose() {
     player.dispose();
     _backendService.stopBackend();
+    _apiKeyController.dispose();
     super.dispose();
   }
 
@@ -65,8 +66,7 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
       });
       player.open(Media(path));
 
-      _candidateSegments.clear();
-      _selectedSegmentIds.clear();
+      _transcripts.clear();
     }
 
     setState(() {
@@ -77,6 +77,17 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   Future<void> _handleTranscribe() async {
     if (_selectedVideoFilename == null) return;
 
+    final apiKey = _apiKeyController.text.trim();
+    if (apiKey.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter a Groq API Key before transcribing.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+
     setState(() {
       _isLoading = true;
     });
@@ -84,6 +95,7 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
     try {
       final result = await _backendService.transcribeVideo(
         _selectedVideoFilename!,
+        apiKey: apiKey,
       );
 
       if (!mounted) return;
@@ -92,19 +104,15 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
       final parsedSegments = segmentsData.map((data) {
         final startSecs = (data['start_time'] as num).toDouble();
         final endSecs = (data['end_time'] as num).toDouble();
-        return Segment(
-          id: data['id'] as String,
+        return TranscriptItem(
           startTime: Duration(milliseconds: (startSecs * 1000).toInt()),
           endTime: Duration(milliseconds: (endSecs * 1000).toInt()),
-          topic: data['topic'] as String,
-          summary: data['summary'] as String,
-          keyPoints: List<String>.from(data['key_points'] as List),
+          text: data['text'] as String,
         );
       }).toList();
 
       setState(() {
-        _candidateSegments = parsedSegments;
-        _selectedSegmentIds.clear();
+        _transcripts = parsedSegments;
       });
 
       ScaffoldMessenger.of(
@@ -129,32 +137,10 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
     }
   }
 
-  void _handleSegmentSelectionChanged(String id, bool selected) {
-    setState(() {
-      if (selected) {
-        _selectedSegmentIds.add(id);
-      } else {
-        _selectedSegmentIds.remove(id);
-      }
-    });
-  }
-
   void _handleCreateClips() {
-    // Illustrative logic to mock exporting clips
-    setState(() {
-      for (final id in _selectedSegmentIds) {
-        final segment = _candidateSegments.firstWhere((s) => s.id == id);
-        _completedClips.add(
-          'clip_${segment.topic.replaceAll(' ', '_').toLowerCase()}.mp4',
-        );
-      }
-      // Deselect after "exporting"
-      _selectedSegmentIds.clear();
-    });
-
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('Clips created successfully (Illustrative)'),
+        content: Text('Clip export not available in this milestone.'),
       ),
     );
   }
@@ -213,6 +199,7 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
                     filePath: _selectedVideoFilename,
                     isLoading: _isLoading,
                     onSelectVideo: _handleSelectVideo,
+                    apiKeyController: _apiKeyController,
                   ),
                   if (_selectedVideoFilename != null)
                     Padding(
@@ -249,13 +236,9 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
                         ],
                       ),
                     ),
-                  CandidateSegmentsSection(
-                    segments: _candidateSegments,
-                    selectedSegmentIds: _selectedSegmentIds,
-                    onSegmentSelectionChanged: _handleSegmentSelectionChanged,
-                  ),
+                  TranscriptSection(transcripts: _transcripts),
                   ExportControlsSection(
-                    selectedCount: _selectedSegmentIds.length,
+                    selectedCount: 0,
                     onCreateClips: _handleCreateClips,
                   ),
                 ],

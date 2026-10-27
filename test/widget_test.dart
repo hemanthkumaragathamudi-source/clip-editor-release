@@ -17,16 +17,12 @@ void main() {
 
     // Verify initial empty states
     expect(find.text('No video selected. (Placeholder UI)'), findsOneWidget);
-    expect(
-      find.text(
-        'No segments available. Select a video to see illustrative candidates.',
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('No transcriptions available.'), findsOneWidget);
     expect(find.text('0 clips selected'), findsOneWidget);
     expect(find.text('No clips exported yet.'), findsOneWidget);
 
     // Verify Select Video button is present
     expect(find.widgetWithText(ElevatedButton, 'Select Video'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Groq API Key'), findsOneWidget);
   });
 }

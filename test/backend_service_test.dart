@@ -103,7 +103,8 @@ void main() {
           final content = await utf8.decoder.bind(request).join();
           final data = jsonDecode(content);
 
-          if (data['file_path'] == 'valid.mp4') {
+          if (data['file_path'] == 'valid.mp4' &&
+              data['api_key'] == 'valid_key') {
             request.response
               ..statusCode = 200
               ..headers.contentType = ContentType.json
@@ -111,12 +112,9 @@ void main() {
                 jsonEncode({
                   'segments': [
                     {
-                      'id': 'seg_1',
                       'start_time': 10.0,
                       'end_time': 20.0,
-                      'topic': 'Topic',
-                      'summary': 'Summary',
-                      'key_points': ['Key 1'],
+                      'text': 'Hello flutter',
                     },
                   ],
                 }),
@@ -144,7 +142,10 @@ void main() {
     test('transcribeVideo returns map on success', () async {
       service.portForTesting = port;
 
-      final result = await service.transcribeVideo('valid.mp4');
+      final result = await service.transcribeVideo(
+        'valid.mp4',
+        apiKey: 'valid_key',
+      );
 
       expect(result, isA<Map<String, dynamic>>());
       expect(result['segments'], isA<List<dynamic>>());
@@ -154,14 +155,20 @@ void main() {
     test('transcribeVideo throws exception on failure', () async {
       service.portForTesting = port;
 
-      expect(() => service.transcribeVideo('invalid.mp4'), throwsException);
+      expect(
+        () => service.transcribeVideo('invalid.mp4', apiKey: 'valid_key'),
+        throwsException,
+      );
     });
 
     test(
       'transcribeVideo throws exception when backend is not available',
       () async {
         // Let it remain unhealthy with no port set
-        expect(() => service.transcribeVideo('valid.mp4'), throwsException);
+        expect(
+          () => service.transcribeVideo('valid.mp4', apiKey: 'valid_key'),
+          throwsException,
+        );
       },
     );
   });
