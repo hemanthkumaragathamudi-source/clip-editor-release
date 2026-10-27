@@ -8,11 +8,17 @@ import '../widgets/completed_clips_section.dart';
 import '../services/backend_service.dart';
 import '../services/media_player_service.dart';
 import '../services/native_media_player_service.dart';
+import '../services/secure_storage_service.dart';
 
 class ClipEditorScreen extends StatefulWidget {
   final MediaPlayerService? mediaPlayerService;
+  final SecureStorageService? secureStorageService;
 
-  const ClipEditorScreen({super.key, this.mediaPlayerService});
+  const ClipEditorScreen({
+    super.key,
+    this.mediaPlayerService,
+    this.secureStorageService,
+  });
 
   @override
   State<ClipEditorScreen> createState() => _ClipEditorScreenState();
@@ -25,6 +31,8 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
 
   final BackendService _backendService = BackendService();
   final TextEditingController _apiKeyController = TextEditingController();
+  final FocusNode _apiKeyFocusNode = FocusNode();
+  late final SecureStorageService _secureStorageService;
 
   List<TranscriptItem> _transcripts = [];
   final List<String> _completedClips = [];
@@ -35,7 +43,40 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
     _mediaPlayerService =
         widget.mediaPlayerService ?? NativeMediaPlayerService();
     _mediaPlayerService.initialize();
+
+    _secureStorageService =
+        widget.secureStorageService ?? DefaultSecureStorageService();
+
+    _loadApiKey();
+
+    _apiKeyFocusNode.addListener(_onApiKeyFocusChanged);
+
     _initBackend();
+  }
+
+  Future<void> _loadApiKey() async {
+    final key = await _secureStorageService.readApiKey();
+    if (key != null && mounted) {
+      _apiKeyController.text = key;
+    }
+  }
+
+  void _onApiKeyFocusChanged() {
+    if (!_apiKeyFocusNode.hasFocus) {
+      _saveApiKey();
+    }
+  }
+
+  Future<void> _saveApiKey() async {
+    final key = _apiKeyController.text.trim();
+    if (key.isNotEmpty) {
+      await _secureStorageService.writeApiKey(key);
+    }
+  }
+
+  Future<void> _clearApiKey() async {
+    await _secureStorageService.deleteApiKey();
+    _apiKeyController.clear();
   }
 
   Future<void> _initBackend() async {
@@ -49,6 +90,8 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   void dispose() {
     _mediaPlayerService.dispose();
     _backendService.stopBackend();
+    _apiKeyFocusNode.removeListener(_onApiKeyFocusChanged);
+    _apiKeyFocusNode.dispose();
     _apiKeyController.dispose();
     super.dispose();
   }
@@ -201,6 +244,8 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
                     isLoading: _isLoading,
                     onSelectVideo: _handleSelectVideo,
                     apiKeyController: _apiKeyController,
+                    apiKeyFocusNode: _apiKeyFocusNode,
+                    onClearApiKey: _clearApiKey,
                   ),
                   if (_selectedVideoFilename != null)
                     Padding(

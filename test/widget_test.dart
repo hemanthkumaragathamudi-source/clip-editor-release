@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:clip_editor/services/mock_media_player_service.dart';
+import 'package:clip_editor/services/mock_secure_storage_service.dart';
 import 'package:clip_editor/screens/clip_editor_screen.dart';
 
 void main() {
@@ -11,7 +12,10 @@ void main() {
     // Build our app and trigger a frame using the Mock player.
     await tester.pumpWidget(
       MaterialApp(
-        home: ClipEditorScreen(mediaPlayerService: MockMediaPlayerService()),
+        home: ClipEditorScreen(
+          mediaPlayerService: MockMediaPlayerService(),
+          secureStorageService: MockSecureStorageService(),
+        ),
       ),
     );
 

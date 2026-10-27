@@ -6,6 +6,8 @@ class VideoInputSection extends StatelessWidget {
   final bool isLoading;
   final VoidCallback onSelectVideo;
   final TextEditingController apiKeyController;
+  final FocusNode apiKeyFocusNode;
+  final VoidCallback onClearApiKey;
 
   const VideoInputSection({
     super.key,
@@ -13,6 +15,8 @@ class VideoInputSection extends StatelessWidget {
     this.isLoading = false,
     required this.onSelectVideo,
     required this.apiKeyController,
+    required this.apiKeyFocusNode,
+    required this.onClearApiKey,
   });
 
   @override
@@ -28,10 +32,16 @@ class VideoInputSection extends StatelessWidget {
             const SizedBox(height: 16.0),
             TextField(
               controller: apiKeyController,
-              decoration: const InputDecoration(
+              focusNode: apiKeyFocusNode,
+              decoration: InputDecoration(
                 labelText: 'Groq API Key',
-                border: OutlineInputBorder(),
+                border: const OutlineInputBorder(),
                 hintText: 'Enter your Groq Whisper API Key',
+                suffixIcon: IconButton(
+                  icon: const Icon(Icons.clear),
+                  onPressed: onClearApiKey,
+                  tooltip: 'Clear API Key',
+                ),
               ),
               obscureText: true,
             ),
