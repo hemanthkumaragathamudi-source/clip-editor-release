@@ -55,10 +55,13 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   }
 
   Future<void> _loadApiKey() async {
+    debugPrint('[Diagnostic] _loadApiKey entered');
     final key = await _secureStorageService.readApiKey();
+    debugPrint('[Diagnostic] _loadApiKey read key, exists: ${key != null && key.isNotEmpty}');
     if (key != null && mounted) {
       _apiKeyController.text = key;
     }
+    debugPrint('[Diagnostic] _loadApiKey exited');
   }
 
   void _onApiKeyFocusChanged() {
@@ -68,9 +71,13 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   }
 
   Future<void> _saveApiKey() async {
+    debugPrint('[Diagnostic] _saveApiKey entered');
     final key = _apiKeyController.text.trim();
     if (key.isNotEmpty) {
       await _secureStorageService.writeApiKey(key);
+      debugPrint('[Diagnostic] _saveApiKey completed');
+    } else {
+      debugPrint('[Diagnostic] _saveApiKey skipped (key is empty)');
     }
   }
 
