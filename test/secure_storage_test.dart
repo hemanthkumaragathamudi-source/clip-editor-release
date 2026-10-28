@@ -5,6 +5,11 @@ import 'package:clip_editor/services/mock_media_player_service.dart';
 import 'package:clip_editor/services/mock_secure_storage_service.dart';
 
 void main() {
+  setUp(() {
+    // Reset static state before each test
+    MockSecureStorageService.clear();
+  });
+
   testWidgets('Clip Editor loads API key from storage on startup', (
     WidgetTester tester,
   ) async {
@@ -89,5 +94,15 @@ void main() {
     // Verify storage is cleared
     final savedKey = await mockStorage.readApiKey();
     expect(savedKey, isNull);
+  });
+
+  testWidgets('Clip Editor recreated mock storage retains key', (
+    WidgetTester tester,
+  ) async {
+    final mockStorage = MockSecureStorageService();
+    await mockStorage.writeApiKey('saved-key');
+    final recreatedStorage = MockSecureStorageService();
+    final key = await recreatedStorage.readApiKey();
+    expect(key, 'saved-key');
   });
 }
