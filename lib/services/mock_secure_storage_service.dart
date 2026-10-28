@@ -1,22 +1,30 @@
 import 'secure_storage_service.dart';
 
 class MockSecureStorageService implements SecureStorageService {
-  String? _apiKey;
+  static String? _staticApiKey;
 
-  MockSecureStorageService({String? initialKey}) : _apiKey = initialKey;
+  MockSecureStorageService({String? initialKey}) {
+    if (initialKey != null) {
+      _staticApiKey = initialKey;
+    }
+  }
+
+  static void clear() {
+    _staticApiKey = null;
+  }
 
   @override
   Future<String?> readApiKey() async {
-    return _apiKey;
+    return _staticApiKey;
   }
 
   @override
   Future<void> writeApiKey(String key) async {
-    _apiKey = key;
+    _staticApiKey = key;
   }
 
   @override
   Future<void> deleteApiKey() async {
-    _apiKey = null;
+    _staticApiKey = null;
   }
 }
