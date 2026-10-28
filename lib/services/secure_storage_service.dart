@@ -17,39 +17,42 @@ class DefaultSecureStorageService implements SecureStorageService {
 
   @override
   Future<String?> readApiKey() async {
+    debugPrint('[Diagnostic] readApiKey entered');
     try {
       final value = await _storage.read(key: _apiKeyKey);
-      if (kDebugMode) {
-        debugPrint('Secure storage read success: ${value != null ? 'Found key' : 'Key not found'}');
-      }
+      debugPrint('Secure storage read success: ${value != null ? 'Found key' : 'Key not found'}');
+      debugPrint('[Diagnostic] readApiKey exited');
       return value;
     } catch (e) {
       debugPrint('Secure storage read error: $e');
+      debugPrint('[Diagnostic] readApiKey exited with error');
       return null;
     }
   }
 
   @override
   Future<void> writeApiKey(String key) async {
+    debugPrint('[Diagnostic] writeApiKey entered');
     try {
       await _storage.write(key: _apiKeyKey, value: key);
-      if (kDebugMode) {
-        debugPrint('Secure storage write success');
-      }
+      debugPrint('Secure storage write success');
+      debugPrint('[Diagnostic] writeApiKey exited');
     } catch (e) {
       debugPrint('Secure storage write error: $e');
+      debugPrint('[Diagnostic] writeApiKey exited with error');
     }
   }
 
   @override
   Future<void> deleteApiKey() async {
+    debugPrint('[Diagnostic] deleteApiKey entered');
     try {
       await _storage.delete(key: _apiKeyKey);
-      if (kDebugMode) {
-        debugPrint('Secure storage delete success');
-      }
+      debugPrint('Secure storage delete success');
+      debugPrint('[Diagnostic] deleteApiKey exited');
     } catch (e) {
       debugPrint('Secure storage delete error: $e');
+      debugPrint('[Diagnostic] deleteApiKey exited with error');
     }
   }
 }
