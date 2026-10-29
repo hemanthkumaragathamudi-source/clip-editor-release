@@ -5,6 +5,8 @@ import '../widgets/video_input_section.dart';
 import '../widgets/transcript_section.dart';
 import '../widgets/export_controls_section.dart';
 import '../widgets/completed_clips_section.dart';
+import '../widgets/candidate_clip_widget.dart';
+import '../models/analysis_models.dart';
 import '../services/backend_service.dart';
 import '../services/media_player_service.dart';
 import '../services/native_media_player_service.dart';
@@ -37,6 +39,13 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   List<TranscriptItem> _transcripts = [];
   final List<String> _completedClips = [];
 
+  List<HighlightCandidate> _candidates = [];
+  final Set<String> _selectedCandidateIds = {};
+  final List<ExcludedClip> _exclusionHistory = [];
+  int _requestedCount = 5;
+  bool _isAnalyzing = false;
+  String? _analysisNotice;
+
   @override
   void initState() {
     super.initState();
@@ -57,7 +66,9 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   Future<void> _loadApiKey() async {
     debugPrint('[Diagnostic] _loadApiKey entered');
     final key = await _secureStorageService.readApiKey();
-    debugPrint('[Diagnostic] _loadApiKey read key, exists: ${key != null && key.isNotEmpty}');
+    debugPrint(
+      '[Diagnostic] _loadApiKey read key, exists: ${key != null && key.isNotEmpty}',
+    );
     if (key != null && mounted) {
       _apiKeyController.text = key;
     }
@@ -120,6 +131,10 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
       _mediaPlayerService.open(path);
 
       _transcripts.clear();
+      _candidates.clear();
+      _selectedCandidateIds.clear();
+      _exclusionHistory.clear();
+      _analysisNotice = null;
     }
 
     setState(() {
@@ -170,6 +185,10 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
 
       setState(() {
         _transcripts = parsedSegments;
+        _candidates.clear();
+        _selectedCandidateIds.clear();
+        _exclusionHistory.clear();
+        _analysisNotice = null;
       });
 
       ScaffoldMessenger.of(
@@ -189,6 +208,64 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
       if (mounted) {
         setState(() {
           _isLoading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _handleAnalyzeHighlights() async {
+    if (_transcripts.isEmpty) return;
+
+    await _saveApiKey();
+    final apiKey = _apiKeyController.text.trim();
+
+    setState(() {
+      _isAnalyzing = true;
+      _analysisNotice = null;
+    });
+
+    try {
+      final response = await _backendService.analyzeHighlights(
+        segments: _transcripts,
+        requestedCount: _requestedCount,
+        apiKey: apiKey.isNotEmpty ? apiKey : null,
+        excludeClips: _exclusionHistory.isNotEmpty ? _exclusionHistory : null,
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        _candidates = response.candidates;
+        _analysisNotice = response.notice;
+
+        // Add current candidates to exclusion history for future runs
+        for (var c in _candidates) {
+          _exclusionHistory.add(
+            ExcludedClip(
+              id: c.clipId,
+              startTime: c.startTime,
+              endTime: c.endTime,
+              openingWords: c.openingWords,
+              closingWords: c.closingWords,
+              topic: c.suggestedTitle,
+            ),
+          );
+        }
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Analysis failed: $e'),
+            backgroundColor: Colors.red,
+            duration: const Duration(seconds: 5),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isAnalyzing = false;
         });
       }
     }
@@ -297,10 +374,6 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
                       ),
                     ),
                   TranscriptSection(transcripts: _transcripts),
-                  ExportControlsSection(
-                    selectedCount: 0,
-                    onCreateClips: _handleCreateClips,
-                  ),
                 ],
               ),
             ),
@@ -312,6 +385,87 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
             child: SingleChildScrollView(
               child: Column(
                 children: [
+                  if (_transcripts.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.all(16.0),
+                      child: Row(
+                        children: [
+                          const Text('Request clips:'),
+                          const SizedBox(width: 8),
+                          SizedBox(
+                            width: 60,
+                            child: DropdownButton<int>(
+                              value: _requestedCount,
+                              items: List.generate(20, (index) => index + 1)
+                                  .map(
+                                    (val) => DropdownMenuItem(
+                                      value: val,
+                                      child: Text(val.toString()),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (val) {
+                                if (val != null) {
+                                  setState(() => _requestedCount = val);
+                                }
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              onPressed:
+                                  _isAnalyzing || !_backendService.isHealthy
+                                  ? null
+                                  : _handleAnalyzeHighlights,
+                              icon: _isAnalyzing
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.auto_awesome),
+                              label: const Text('Analyze Highlights'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (_analysisNotice != null && _analysisNotice!.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                      child: Text(
+                        _analysisNotice!,
+                        style: const TextStyle(
+                          color: Colors.orange,
+                          fontStyle: FontStyle.italic,
+                        ),
+                      ),
+                    ),
+                  ..._candidates.map(
+                    (candidate) => CandidateClipWidget(
+                      candidate: candidate,
+                      isSelected: _selectedCandidateIds.contains(
+                        candidate.clipId,
+                      ),
+                      onChanged: (bool? selected) {
+                        setState(() {
+                          if (selected == true) {
+                            _selectedCandidateIds.add(candidate.clipId);
+                          } else {
+                            _selectedCandidateIds.remove(candidate.clipId);
+                          }
+                        });
+                      },
+                    ),
+                  ),
+                  ExportControlsSection(
+                    selectedCount: _selectedCandidateIds.length,
+                    onCreateClips: _handleCreateClips,
+                  ),
                   CompletedClipsSection(
                     completedClips: _completedClips,
                     onOpenFolder: _handleOpenFolder,

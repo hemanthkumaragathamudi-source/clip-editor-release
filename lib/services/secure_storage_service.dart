@@ -9,9 +9,7 @@ abstract class SecureStorageService {
 
 class DefaultSecureStorageService implements SecureStorageService {
   final _storage = const FlutterSecureStorage(
-    wOptions: WindowsOptions(
-      useBackwardCompatibility: false,
-    ),
+    wOptions: WindowsOptions(useBackwardCompatibility: false),
   );
   static const _apiKeyKey = 'groq_api_key';
 
@@ -20,7 +18,9 @@ class DefaultSecureStorageService implements SecureStorageService {
     debugPrint('[Diagnostic] readApiKey entered');
     try {
       final value = await _storage.read(key: _apiKeyKey);
-      debugPrint('Secure storage read success: ${value != null ? 'Found key' : 'Key not found'}');
+      debugPrint(
+        'Secure storage read success: ${value != null ? 'Found key' : 'Key not found'}',
+      );
       debugPrint('[Diagnostic] readApiKey exited');
       return value;
     } catch (e) {
