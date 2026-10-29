@@ -87,7 +87,7 @@ def test_analyze_highlights_missing_api_key():
         "segments": [{"start_time": 0.0, "end_time": 5.0, "text": "Hello"}],
         "api_key": ""
     })
-    assert response.status_code == 400
+    assert response.status_code == 401
     assert "API key is required" in response.json()["detail"]
 
 

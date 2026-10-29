@@ -220,7 +220,7 @@ def transcribe_video(request: TranscriptionRequest):
 def analyze_highlights(request: AnalyzeHighlightsRequest):
     if not request.api_key or not request.api_key.strip():
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=status.HTTP_401_UNAUTHORIZED,
             detail="API key is required for analysis."
         )
 
@@ -421,6 +421,7 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
     unique_candidates = []
     for candidate in all_candidates:
         is_duplicate = False
+        to_remove = None
         for existing in unique_candidates:
             # Substantial overlap check (e.g., more than 50% of the shorter clip overlaps)
             overlap_start = max(candidate.start_time, existing.start_time)
@@ -433,9 +434,12 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
                     is_duplicate = True
                     # Keep the one with the higher score
                     if candidate.overall_score > existing.overall_score:
-                        unique_candidates.remove(existing)
+                        to_remove = existing
                         is_duplicate = False # Add the new one instead
                     break
+
+        if to_remove:
+            unique_candidates.remove(to_remove)
 
         if not is_duplicate:
             unique_candidates.append(candidate)
