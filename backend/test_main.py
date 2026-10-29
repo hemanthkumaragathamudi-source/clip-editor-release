@@ -87,7 +87,7 @@ def test_analyze_highlights_missing_api_key():
         "segments": [{"start_time": 0.0, "end_time": 5.0, "text": "Hello"}],
         "api_key": ""
     })
-    assert response.status_code == 400
+    assert response.status_code == 401
     assert "API key is required" in response.json()["detail"]
 
 
@@ -109,7 +109,7 @@ def test_analyze_highlights_invalid_timestamps():
     assert "Invalid timestamps" in response.json()["detail"]
 
 
-def test_analyze_highlights_valid():
+def test_analyze_highlights_valid_contract():
     class FakeResponse:
         def __init__(self):
             self.status_code = 200
@@ -121,12 +121,27 @@ def test_analyze_highlights_valid():
                     "message": {
                         "content": json.dumps({
                             "candidates": [{
+                                "suggested_title": "Test Title",
                                 "start_time": 10.0,
                                 "end_time": 20.0,
-                                "topic": "Test Topic",
-                                "summary": "Test Summary",
-                                "key_points": ["Point 1", "Point 2"],
-                                "reason": "Test Reason"
+                                "estimated_duration_seconds": 10.0,
+                                "opening_words": "Start here",
+                                "closing_words": "End here",
+                                "core_moment": "The core",
+                                "why_it_could_work": "Reason",
+                                "hook_assessment": "Good",
+                                "suggested_on_screen_hook": None,
+                                "editing_notes": "Notes",
+                                "context_or_risk_notes": "None",
+                                "overall_score": 9.5,
+                                "score_rationale": "Rationale",
+                                "score_breakdown": {
+                                    "hook_strength": 9,
+                                    "retention_potential": 9,
+                                    "emotional_impact_or_usefulness": 9,
+                                    "standalone_clarity": 9,
+                                    "shareability_or_discussion_potential": 9
+                                }
                             }]
                         })
                     }
@@ -148,8 +163,215 @@ def test_analyze_highlights_valid():
         data = response.json()
         assert "candidates" in data
         assert len(data["candidates"]) == 1
-        assert data["candidates"][0]["topic"] == "Test Topic"
-        assert data["candidates"][0]["start_time"] == 10.0
+
+        candidate = data["candidates"][0]
+        assert candidate["suggested_title"] == "Test Title"
+        assert candidate["rank"] == 1
+        assert candidate["clip_id"] == "C01"
+        assert candidate["overall_score"] == 9.5
+
+
+def test_analyze_highlights_requested_count():
+    class FakeResponse:
+        def __init__(self):
+            self.status_code = 200
+            self.text = ""
+        def json(self):
+            import json
+            candidates = []
+            for i in range(5):
+                candidates.append({
+                    "suggested_title": f"Title {i}",
+                    "start_time": i * 10.0,
+                    "end_time": (i * 10.0) + 5.0,
+                    "estimated_duration_seconds": 5.0,
+                    "opening_words": "Start",
+                    "closing_words": "End",
+                    "core_moment": "Core",
+                    "why_it_could_work": "Reason",
+                    "hook_assessment": "Good",
+                    "suggested_on_screen_hook": None,
+                    "editing_notes": "Notes",
+                    "context_or_risk_notes": "None",
+                    "overall_score": 9.0 - (i * 0.1),
+                    "score_rationale": "Rationale",
+                    "score_breakdown": {
+                        "hook_strength": 9,
+                        "retention_potential": 9,
+                        "emotional_impact_or_usefulness": 9,
+                        "standalone_clarity": 9,
+                        "shareability_or_discussion_potential": 9
+                    }
+                })
+            return {
+                "choices": [{
+                    "message": {
+                        "content": json.dumps({"candidates": candidates})
+                    }
+                }]
+            }
+
+    mock_client_instance = mock.MagicMock()
+    mock_client_instance.post.return_value = FakeResponse()
+
+    with mock.patch('main.httpx.Client') as MockClient:
+        MockClient.return_value.__enter__.return_value = mock_client_instance
+
+        # Request only 2
+        response = client.post("/analyze-highlights", json={
+            "segments": [{"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}],
+            "api_key": "valid_key",
+            "requested_count": 2
+        })
+
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data["candidates"]) == 2
+        assert data["candidates"][0]["clip_id"] == "C01"
+        assert data["candidates"][1]["clip_id"] == "C02"
+
+        # Test out of bounds validation
+        response_invalid = client.post("/analyze-highlights", json={
+            "segments": [{"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}],
+            "api_key": "valid_key",
+            "requested_count": 50
+        })
+        assert response_invalid.status_code == 422 # Pydantic validation error
+
+
+def test_analyze_highlights_exclusion_and_dedup():
+    class FakeResponse:
+        def __init__(self):
+            self.status_code = 200
+            self.text = ""
+        def json(self):
+            import json
+            return {
+                "choices": [{
+                    "message": {
+                        "content": json.dumps({
+                            "candidates": [
+                                { # Should be kept
+                                    "suggested_title": "T1",
+                                    "start_time": 10.0,
+                                    "end_time": 20.0,
+                                    "estimated_duration_seconds": 10.0,
+                                    "opening_words": "A",
+                                    "closing_words": "B",
+                                    "core_moment": "C",
+                                    "why_it_could_work": "D",
+                                    "hook_assessment": "E",
+                                    "suggested_on_screen_hook": None,
+                                    "editing_notes": "F",
+                                    "context_or_risk_notes": "G",
+                                    "overall_score": 8.0,
+                                    "score_rationale": "H",
+                                    "score_breakdown": {"hook_strength": 8,"retention_potential": 8,"emotional_impact_or_usefulness": 8,"standalone_clarity": 8,"shareability_or_discussion_potential": 8}
+                                },
+                                { # Overlaps substantially with T1, should be deduplicated
+                                    "suggested_title": "T2",
+                                    "start_time": 12.0,
+                                    "end_time": 22.0,
+                                    "estimated_duration_seconds": 10.0,
+                                    "opening_words": "A",
+                                    "closing_words": "B",
+                                    "core_moment": "C",
+                                    "why_it_could_work": "D",
+                                    "hook_assessment": "E",
+                                    "suggested_on_screen_hook": None,
+                                    "editing_notes": "F",
+                                    "context_or_risk_notes": "G",
+                                    "overall_score": 7.0, # Lower score, so T1 is kept
+                                    "score_rationale": "H",
+                                    "score_breakdown": {"hook_strength": 8,"retention_potential": 8,"emotional_impact_or_usefulness": 8,"standalone_clarity": 8,"shareability_or_discussion_potential": 8}
+                                }
+                            ]
+                        })
+                    }
+                }]
+            }
+
+    mock_client_instance = mock.MagicMock()
+    mock_client_instance.post.return_value = FakeResponse()
+
+    with mock.patch('main.httpx.Client') as MockClient:
+        MockClient.return_value.__enter__.return_value = mock_client_instance
+
+        response = client.post("/analyze-highlights", json={
+            "segments": [{"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}],
+            "api_key": "valid_key",
+            "exclude_clips": [{"id": "OLD1", "start_time": 0, "end_time": 5, "topic": "Old"}]
+        })
+
+        assert response.status_code == 200
+        data = response.json()
+        assert len(data["candidates"]) == 1
+        assert data["candidates"][0]["suggested_title"] == "T1"
+
+
+def test_analyze_highlights_chunking():
+    # Create a long transcript
+    segments = []
+    # 100 segments with 40 words each = 4000 words total. Should trigger chunking (3000 words).
+    text_segment = "word " * 40
+    for i in range(100):
+        segments.append({
+            "start_time": i * 1.0,
+            "end_time": (i * 1.0) + 1.0,
+            "text": text_segment.strip()
+        })
+
+    call_count = [0]
+    class FakeResponse:
+        def __init__(self):
+            self.status_code = 200
+            self.text = ""
+        def json(self):
+            import json
+            call_count[0] += 1
+            return {
+                "choices": [{
+                    "message": {
+                        "content": json.dumps({
+                            "candidates": [{
+                                "suggested_title": f"Title {call_count[0]}",
+                                "start_time": 10.0,
+                                "end_time": 20.0,
+                                "estimated_duration_seconds": 10.0,
+                                "opening_words": "Start",
+                                "closing_words": "End",
+                                "core_moment": "Core",
+                                "why_it_could_work": "Reason",
+                                "hook_assessment": "Good",
+                                "suggested_on_screen_hook": None,
+                                "editing_notes": "Notes",
+                                "context_or_risk_notes": "None",
+                                "overall_score": 9.5,
+                                "score_rationale": "Rationale",
+                                "score_breakdown": {
+                                    "hook_strength": 9,"retention_potential": 9,"emotional_impact_or_usefulness": 9,"standalone_clarity": 9,"shareability_or_discussion_potential": 9
+                                }
+                            }]
+                        })
+                    }
+                }]
+            }
+
+    mock_client_instance = mock.MagicMock()
+    mock_client_instance.post.return_value = FakeResponse()
+
+    with mock.patch('main.httpx.Client') as MockClient:
+        MockClient.return_value.__enter__.return_value = mock_client_instance
+
+        response = client.post("/analyze-highlights", json={
+            "segments": segments,
+            "api_key": "valid_key"
+        })
+
+        assert response.status_code == 200
+        data = response.json()
+        assert call_count[0] > 1 # Proves chunking occurred
+        assert "globally consolidated" in data["notice"]
 
 
 def test_analyze_highlights_provider_failure():
@@ -200,8 +422,9 @@ def test_analyze_highlights_malformed_response():
             "api_key": "valid_key"
         })
 
-        assert response.status_code == 502
-        assert "Received malformed response" in response.json()["detail"]
+        assert response.status_code == 200
+        assert len(response.json()["candidates"]) == 0
+        assert "response was malformed" in response.json()["notice"]
 
 def test_transcribe_provider_failure():
     with mock.patch('shutil.which', return_value="/usr/bin/ffmpeg"), \
