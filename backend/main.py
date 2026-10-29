@@ -6,9 +6,10 @@ import tempfile
 import subprocess
 import glob
 import httpx
+import math
 from typing import List, Optional
 from fastapi import FastAPI, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 app = FastAPI()
 
@@ -25,22 +26,49 @@ class TranscriptionResponse(BaseModel):
     segments: List[TranscriptItem]
 
 
+class ExcludedClip(BaseModel):
+    id: str = ""
+    start_time: float = 0.0
+    end_time: float = 0.0
+    opening_words: str = ""
+    closing_words: str = ""
+    topic: str = ""
+
 class AnalyzeHighlightsRequest(BaseModel):
     segments: List[TranscriptItem]
     api_key: Optional[str] = None
+    requested_count: int = Field(default=5, ge=1, le=20)
+    exclude_clips: Optional[List[ExcludedClip]] = None
 
+class ScoreBreakdown(BaseModel):
+    hook_strength: float
+    retention_potential: float
+    emotional_impact_or_usefulness: float
+    standalone_clarity: float
+    shareability_or_discussion_potential: float
 
 class HighlightCandidate(BaseModel):
+    rank: int = 0
+    clip_id: str = ""
+    suggested_title: str
     start_time: float
     end_time: float
-    topic: str
-    summary: str
-    key_points: List[str]
-    reason: str
-
+    estimated_duration_seconds: float
+    opening_words: str
+    closing_words: str
+    core_moment: str
+    why_it_could_work: str
+    hook_assessment: str
+    suggested_on_screen_hook: Optional[str] = None
+    editing_notes: str
+    context_or_risk_notes: str
+    overall_score: float = Field(ge=0, le=10)
+    score_rationale: str
+    score_breakdown: ScoreBreakdown
 
 class AnalyzeHighlightsResponse(BaseModel):
     candidates: List[HighlightCandidate]
+    notice: Optional[str] = None
 
 
 @app.get("/health")
@@ -213,100 +241,224 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
     min_time = min(seg.start_time for seg in request.segments)
     max_time = max(seg.end_time for seg in request.segments)
 
-    transcript_text = "\n".join([f"[{seg.start_time:.2f} - {seg.end_time:.2f}] {seg.text}" for seg in request.segments])
+    # Chunking strategy:
+    # Target chunk size: 3000 words. Overlap: 500 words.
+    chunks = []
+    current_chunk_segments = []
+    current_word_count = 0
 
-    prompt = (
-        "You are an AI assistant that finds the best short-form video clip candidates (for YouTube Shorts or Instagram Reels) from a transcript. "
-        "Review the following transcript with timestamps and identify compelling moments that would make good standalone clips. "
-        "Prioritize compelling hooks, clear standalone context, useful insights, surprising statements, strong opinions, and emotionally engaging moments. "
-        "Avoid arbitrary excerpts, incomplete sentences, repetitive content, and clips that depend heavily on missing context. "
-        "Output ONLY a JSON object that matches this schema:\n"
-        "{\n"
-        '  "candidates": [\n'
-        "    {\n"
-        '      "start_time": float,\n'
-        '      "end_time": float,\n'
-        '      "topic": "string",\n'
-        '      "summary": "string",\n'
-        '      "key_points": ["string", "string"],\n'
-        '      "reason": "string"\n'
-        "    }\n"
-        "  ]\n"
-        "}\n\n"
-        "Here is the transcript:\n"
-        f"{transcript_text}"
-    )
+    # Simple word counting
+    for seg in request.segments:
+        words = len(seg.text.split())
+        current_chunk_segments.append(seg)
+        current_word_count += words
+
+        if current_word_count >= 3000:
+            chunks.append(current_chunk_segments)
+            # Retain the last 500 words as overlap
+            overlap_segments = []
+            overlap_word_count = 0
+            for s in reversed(current_chunk_segments):
+                w = len(s.text.split())
+                if overlap_word_count + w > 500:
+                    break
+                overlap_segments.insert(0, s)
+                overlap_word_count += w
+
+            current_chunk_segments = overlap_segments
+            current_word_count = overlap_word_count
+
+    if current_chunk_segments and (not chunks or current_chunk_segments != chunks[-1]):
+        chunks.append(current_chunk_segments)
+
+    all_candidates: List[HighlightCandidate] = []
+    global_notice = None
 
     headers = {
         "Authorization": f"Bearer {request.api_key.strip()}",
         "Content-Type": "application/json"
     }
 
-    data = {
-        "model": "llama3-8b-8192",
-        "messages": [
-            {"role": "system", "content": "You are a helpful assistant that returns ONLY structured JSON as requested."},
-            {"role": "user", "content": prompt}
-        ],
-        "response_format": {"type": "json_object"}
-    }
+    # Format exclude clips for the prompt
+    exclude_text = ""
+    if request.exclude_clips:
+        exclude_lines = []
+        for excl in request.exclude_clips:
+            exclude_lines.append(f"- ID: {excl.id}, Time: {excl.start_time:.2f}-{excl.end_time:.2f}, Topic: {excl.topic}")
+            exclude_lines.append(f"  Opening: '{excl.opening_words}' | Closing: '{excl.closing_words}'")
+        exclude_text = "\nEXCLUSIONS (Do NOT recommend these moments or substantially overlapping moments again):\n" + "\n".join(exclude_lines)
 
-    try:
-        with httpx.Client(timeout=60.0) as client:
-            response = client.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers=headers,
-                json=data
-            )
-    except httpx.RequestError as e:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed to communicate with Groq API: {str(e)}"
+    for chunk_index, chunk_segments in enumerate(chunks):
+        transcript_text = "\n".join([f"[{seg.start_time:.2f} - {seg.end_time:.2f}] {seg.text}" for seg in chunk_segments])
+
+        prompt = (
+            "You are an expert short-form video editor, content strategist, and viral-moment researcher. "
+            "Identify strong, self-contained moments from the transcript that would make great standalone clips (for YouTube Shorts or Instagram Reels).\n\n"
+            "INSTRUCTIONS:\n"
+            "1. Read and evaluate the complete available transcript. Look for strong hooks, unexpected revelations, funny exchanges, actionable lessons, strong opinions, and self-contained stories with a payoff.\n"
+            "2. Use the exact provided timestamps. Choose the tightest usable segment preserving full meaning.\n"
+            "3. Target duration is 15-45 seconds, but prioritize natural entry points and satisfying conclusions over a strict time range.\n"
+            "4. Score candidates on hook_strength, retention_potential, emotional_impact_or_usefulness, standalone_clarity, and shareability_or_discussion_potential (0-10), and provide an overall_score (0-10) with a rationale.\n"
+            "5. Provide practical editing notes and identify any contextual risks.\n"
+            "6. Provide the opening and closing words of the clip.\n"
+            "7. Never invent dialogue or timestamps. If timestamps are unreliable, estimate only when supported by structure.\n"
+            "8. STRICT NON-REPETITION: Compare candidates with the exclusion list provided below (if any) and DO NOT include substantially overlapping moments or reworded versions of excluded clips.\n"
+            f"9. Return ONLY a JSON object that matches this exact schema:\n"
+            "{\n"
+            '  "candidates": [\n'
+            "    {\n"
+            '      "suggested_title": "string",\n'
+            '      "start_time": float,\n'
+            '      "end_time": float,\n'
+            '      "estimated_duration_seconds": float,\n'
+            '      "opening_words": "string",\n'
+            '      "closing_words": "string",\n'
+            '      "core_moment": "string",\n'
+            '      "why_it_could_work": "string",\n'
+            '      "hook_assessment": "string",\n'
+            '      "suggested_on_screen_hook": "string or null",\n'
+            '      "editing_notes": "string",\n'
+            '      "context_or_risk_notes": "string",\n'
+            '      "overall_score": float,\n'
+            '      "score_rationale": "string",\n'
+            '      "score_breakdown": {\n'
+            '          "hook_strength": float,\n'
+            '          "retention_potential": float,\n'
+            '          "emotional_impact_or_usefulness": float,\n'
+            '          "standalone_clarity": float,\n'
+            '          "shareability_or_discussion_potential": float\n'
+            '      }\n'
+            "    }\n"
+            "  ]\n"
+            "}\n"
+            f"{exclude_text}\n"
+            "TRANSCRIPT:\n"
+            f"{transcript_text}"
         )
 
-    if response.status_code != 200:
+        data = {
+            "model": "llama3-8b-8192",
+            "messages": [
+                {"role": "system", "content": "You are a helpful assistant that returns ONLY structured JSON as requested."},
+                {"role": "user", "content": prompt}
+            ],
+            "response_format": {"type": "json_object"}
+        }
+
         try:
-            error_detail = response.json().get("error", {}).get("message", response.text)
-        except:
-            error_detail = response.text
-
-        if response.status_code == 401:
+            with httpx.Client(timeout=120.0) as client:
+                response = client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers=headers,
+                    json=data
+                )
+        except httpx.RequestError as e:
             raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid API key."
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to communicate with Groq API: {str(e)}"
             )
 
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Groq API returned an error: {error_detail}"
-        )
+        if response.status_code != 200:
+            try:
+                error_detail = response.json().get("error", {}).get("message", response.text)
+            except:
+                error_detail = response.text
 
-    try:
-        result_json = response.json()
-        content = result_json.get("choices", [{}])[0].get("message", {}).get("content", "{}")
-        import json
-        parsed_content = json.loads(content)
+            if response.status_code == 401:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid API key."
+                )
 
-        # Pydantic will validate the structure automatically
-        parsed_response = AnalyzeHighlightsResponse(**parsed_content)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Groq API returned an error: {error_detail}"
+            )
 
-        # Validation: Verify generated timestamps are within the input transcript's boundaries
-        for candidate in parsed_response.candidates:
-            if candidate.start_time < min_time:
-                candidate.start_time = min_time
-            if candidate.end_time > max_time:
-                candidate.end_time = max_time
-            if candidate.start_time > candidate.end_time:
-                # If they are totally out of bounds / logically invalid, skip them
-                candidate.start_time = min_time
-                candidate.end_time = max_time
+        try:
+            result_json = response.json()
+            content = result_json.get("choices", [{}])[0].get("message", {}).get("content", "{}")
+            import json
+            parsed_content = json.loads(content)
 
-        return parsed_response
-    except (json.JSONDecodeError, ValueError, TypeError) as e:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Received malformed response from the AI provider."
-        )
+            chunk_candidates = []
+            for item in parsed_content.get("candidates", []):
+                # Apply model validation dynamically
+                try:
+                    candidate = HighlightCandidate(**item)
+                except Exception:
+                    continue # Skip invalid candidates
+
+                # Logic validation
+                if not (math.isfinite(candidate.start_time) and math.isfinite(candidate.end_time)):
+                    continue
+                if candidate.end_time <= candidate.start_time:
+                    continue
+                if candidate.estimated_duration_seconds <= 0:
+                    candidate.estimated_duration_seconds = candidate.end_time - candidate.start_time
+
+                # Transcript boundary checks
+                if candidate.start_time < min_time:
+                    candidate.start_time = min_time
+                if candidate.end_time > max_time:
+                    candidate.end_time = max_time
+                if candidate.start_time >= candidate.end_time:
+                    continue
+
+                chunk_candidates.append(candidate)
+
+            all_candidates.extend(chunk_candidates)
+
+        except (json.JSONDecodeError, ValueError, TypeError):
+            # For chunk processing, we can gracefully skip a malformed chunk response
+            # but if it's the only one, we might return empty.
+            pass
+
+    if len(chunks) > 1:
+        global_notice = "Transcript was long and processed in chunks. Recommendations were globally consolidated."
+
+    # Deduplication
+    unique_candidates = []
+    for candidate in all_candidates:
+        is_duplicate = False
+        for existing in unique_candidates:
+            # Substantial overlap check (e.g., more than 50% of the shorter clip overlaps)
+            overlap_start = max(candidate.start_time, existing.start_time)
+            overlap_end = min(candidate.end_time, existing.end_time)
+            if overlap_end > overlap_start:
+                overlap_duration = overlap_end - overlap_start
+                candidate_duration = candidate.end_time - candidate.start_time
+                existing_duration = existing.end_time - existing.start_time
+                if overlap_duration > 0.5 * min(candidate_duration, existing_duration):
+                    is_duplicate = True
+                    # Keep the one with the higher score
+                    if candidate.overall_score > existing.overall_score:
+                        unique_candidates.remove(existing)
+                        is_duplicate = False # Add the new one instead
+                    break
+
+        if not is_duplicate:
+            unique_candidates.append(candidate)
+
+    # Sort globally by score descending
+    unique_candidates.sort(key=lambda c: c.overall_score, reverse=True)
+
+    # Apply requested_count
+    final_candidates = unique_candidates[:request.requested_count]
+
+    # Assign ranks and clip_ids
+    for i, candidate in enumerate(final_candidates):
+        candidate.rank = i + 1
+        candidate.clip_id = f"C{candidate.rank:02d}"
+
+    # Return final response
+    if not final_candidates:
+        notice = "No suitable candidates found or response was malformed."
+        if global_notice:
+            notice = f"{global_notice} {notice}"
+        return AnalyzeHighlightsResponse(candidates=[], notice=notice)
+
+    return AnalyzeHighlightsResponse(candidates=final_candidates, notice=global_notice)
 
 
 if __name__ == "__main__":
