@@ -4,6 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
+import '../models/analysis_models.dart';
+import '../models/transcript_item.dart';
+
 class BackendService {
   Process? _backendProcess;
   int? _port;
@@ -96,6 +99,52 @@ class BackendService {
     } else {
       final errorBody = jsonDecode(response.body);
       throw Exception(errorBody['detail'] ?? 'Failed to transcribe video');
+    }
+  }
+
+  Future<AnalyzeHighlightsResponse> analyzeHighlights({
+    required List<TranscriptItem> segments,
+    required int requestedCount,
+    String? apiKey,
+    List<ExcludedClip>? excludeClips,
+  }) async {
+    if (_port == null || !_isHealthy) {
+      throw Exception('Backend is not available');
+    }
+
+    final uri = Uri.parse('http://127.0.0.1:$_port/analyze-highlights');
+
+    final bodyData = {
+      'segments': segments
+          .map(
+            (s) => {
+              'start_time': s.startTime.inMilliseconds / 1000.0,
+              'end_time': s.endTime.inMilliseconds / 1000.0,
+              'text': s.text,
+            },
+          )
+          .toList(),
+      'requested_count': requestedCount,
+    };
+    if (apiKey != null) {
+      bodyData['api_key'] = apiKey;
+    }
+    if (excludeClips != null) {
+      bodyData['exclude_clips'] = excludeClips.map((e) => e.toJson()).toList();
+    }
+
+    final response = await http.post(
+      uri,
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode(bodyData),
+    );
+
+    if (response.statusCode == 200) {
+      final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+      return AnalyzeHighlightsResponse.fromJson(decoded);
+    } else {
+      final errorBody = jsonDecode(response.body);
+      throw Exception(errorBody['detail'] ?? 'Failed to analyze highlights');
     }
   }
 

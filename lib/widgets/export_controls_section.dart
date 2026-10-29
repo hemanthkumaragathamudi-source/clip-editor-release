@@ -43,11 +43,13 @@ class ExportControlsSection extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
+      child: Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 16.0,
+        runSpacing: 8.0,
         children: [
           Text('$selectedCount clip${selectedCount == 1 ? '' : 's'} selected'),
-          const SizedBox(width: 16.0),
           ElevatedButton.icon(
             onPressed: selectedCount > 0
                 ? () => _showApprovalDialog(context)

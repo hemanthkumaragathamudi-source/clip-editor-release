@@ -31,5 +31,11 @@ void main() {
     // Verify Select Video button is present
     expect(find.widgetWithText(ElevatedButton, 'Select Video'), findsOneWidget);
     expect(find.widgetWithText(TextField, 'Groq API Key'), findsOneWidget);
+
+    // Analyze Highlights button shouldn't be there yet (no video/transcript)
+    expect(
+      find.widgetWithText(ElevatedButton, 'Analyze Highlights'),
+      findsNothing,
+    );
   });
 }

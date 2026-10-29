@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:clip_editor/services/backend_service.dart';
+import 'package:clip_editor/models/analysis_models.dart';
+import 'package:clip_editor/models/transcript_item.dart';
 
 void main() {
   group('BackendService checkHealth Tests', () {
@@ -127,6 +129,55 @@ void main() {
               ..write(jsonEncode({'detail': 'Invalid file'}))
               ..close();
           }
+        } else if (request.uri.path == '/analyze-highlights') {
+          // Read request body
+          final content = await utf8.decoder.bind(request).join();
+          final data = jsonDecode(content);
+
+          if (data['requested_count'] == 5) {
+            request.response
+              ..statusCode = 200
+              ..headers.contentType = ContentType.json
+              ..write(
+                jsonEncode({
+                  'candidates': [
+                    {
+                      'rank': 1,
+                      'clip_id': 'C01',
+                      'suggested_title': 'T',
+                      'start_time': 0.0,
+                      'end_time': 10.0,
+                      'estimated_duration_seconds': 10.0,
+                      'opening_words': 'O',
+                      'closing_words': 'C',
+                      'core_moment': 'M',
+                      'why_it_could_work': 'W',
+                      'hook_assessment': 'H',
+                      'suggested_on_screen_hook': null,
+                      'editing_notes': 'E',
+                      'context_or_risk_notes': 'R',
+                      'overall_score': 9.0,
+                      'score_rationale': 'SR',
+                      'score_breakdown': {
+                        'hook_strength': 9.0,
+                        'retention_potential': 9.0,
+                        'emotional_impact_or_usefulness': 9.0,
+                        'standalone_clarity': 9.0,
+                        'shareability_or_discussion_potential': 9.0,
+                      },
+                    },
+                  ],
+                  'notice': 'Test',
+                }),
+              )
+              ..close();
+          } else {
+            request.response
+              ..statusCode = 400
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode({'detail': 'Invalid analysis'}))
+              ..close();
+          }
         } else {
           request.response
             ..statusCode = 404
@@ -171,5 +222,38 @@ void main() {
         );
       },
     );
+
+    test(
+      'analyzeHighlights returns AnalyzeHighlightsResponse on success',
+      () async {
+        service.portForTesting = port;
+
+        final result = await service.analyzeHighlights(
+          segments: [
+            TranscriptItem(
+              startTime: Duration.zero,
+              endTime: const Duration(seconds: 10),
+              text: 'Hello flutter',
+            ),
+          ],
+          requestedCount: 5,
+          apiKey: 'valid_key',
+        );
+
+        expect(result, isA<AnalyzeHighlightsResponse>());
+        expect(result.candidates.length, 1);
+        expect(result.candidates.first.clipId, 'C01');
+        expect(result.notice, 'Test');
+      },
+    );
+
+    test('analyzeHighlights throws exception on failure', () async {
+      service.portForTesting = port;
+
+      expect(
+        () => service.analyzeHighlights(segments: [], requestedCount: 1),
+        throwsException,
+      );
+    });
   });
 }
