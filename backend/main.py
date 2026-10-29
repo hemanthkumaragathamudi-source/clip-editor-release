@@ -24,6 +24,25 @@ class TranscriptItem(BaseModel):
 class TranscriptionResponse(BaseModel):
     segments: List[TranscriptItem]
 
+
+class AnalyzeHighlightsRequest(BaseModel):
+    segments: List[TranscriptItem]
+    api_key: Optional[str] = None
+
+
+class HighlightCandidate(BaseModel):
+    start_time: float
+    end_time: float
+    topic: str
+    summary: str
+    key_points: List[str]
+    reason: str
+
+
+class AnalyzeHighlightsResponse(BaseModel):
+    candidates: List[HighlightCandidate]
+
+
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
@@ -167,6 +186,127 @@ def transcribe_video(request: TranscriptionRequest):
                         )
 
     return TranscriptionResponse(segments=all_segments)
+
+
+@app.post("/analyze-highlights", response_model=AnalyzeHighlightsResponse)
+def analyze_highlights(request: AnalyzeHighlightsRequest):
+    if not request.api_key or not request.api_key.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="API key is required for analysis."
+        )
+
+    if not request.segments:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Transcript segments are required for analysis."
+        )
+
+    # Validation: Ensure segments have valid timestamps
+    for seg in request.segments:
+        if seg.start_time < 0 or seg.end_time < 0 or seg.start_time > seg.end_time:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid timestamps in transcript segments."
+            )
+
+    min_time = min(seg.start_time for seg in request.segments)
+    max_time = max(seg.end_time for seg in request.segments)
+
+    transcript_text = "\n".join([f"[{seg.start_time:.2f} - {seg.end_time:.2f}] {seg.text}" for seg in request.segments])
+
+    prompt = (
+        "You are an AI assistant that finds the best short-form video clip candidates (for YouTube Shorts or Instagram Reels) from a transcript. "
+        "Review the following transcript with timestamps and identify compelling moments that would make good standalone clips. "
+        "Prioritize compelling hooks, clear standalone context, useful insights, surprising statements, strong opinions, and emotionally engaging moments. "
+        "Avoid arbitrary excerpts, incomplete sentences, repetitive content, and clips that depend heavily on missing context. "
+        "Output ONLY a JSON object that matches this schema:\n"
+        "{\n"
+        '  "candidates": [\n'
+        "    {\n"
+        '      "start_time": float,\n'
+        '      "end_time": float,\n'
+        '      "topic": "string",\n'
+        '      "summary": "string",\n'
+        '      "key_points": ["string", "string"],\n'
+        '      "reason": "string"\n'
+        "    }\n"
+        "  ]\n"
+        "}\n\n"
+        "Here is the transcript:\n"
+        f"{transcript_text}"
+    )
+
+    headers = {
+        "Authorization": f"Bearer {request.api_key.strip()}",
+        "Content-Type": "application/json"
+    }
+
+    data = {
+        "model": "llama3-8b-8192",
+        "messages": [
+            {"role": "system", "content": "You are a helpful assistant that returns ONLY structured JSON as requested."},
+            {"role": "user", "content": prompt}
+        ],
+        "response_format": {"type": "json_object"}
+    }
+
+    try:
+        with httpx.Client(timeout=60.0) as client:
+            response = client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers=headers,
+                json=data
+            )
+    except httpx.RequestError as e:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to communicate with Groq API: {str(e)}"
+        )
+
+    if response.status_code != 200:
+        try:
+            error_detail = response.json().get("error", {}).get("message", response.text)
+        except:
+            error_detail = response.text
+
+        if response.status_code == 401:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid API key."
+            )
+
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Groq API returned an error: {error_detail}"
+        )
+
+    try:
+        result_json = response.json()
+        content = result_json.get("choices", [{}])[0].get("message", {}).get("content", "{}")
+        import json
+        parsed_content = json.loads(content)
+
+        # Pydantic will validate the structure automatically
+        parsed_response = AnalyzeHighlightsResponse(**parsed_content)
+
+        # Validation: Verify generated timestamps are within the input transcript's boundaries
+        for candidate in parsed_response.candidates:
+            if candidate.start_time < min_time:
+                candidate.start_time = min_time
+            if candidate.end_time > max_time:
+                candidate.end_time = max_time
+            if candidate.start_time > candidate.end_time:
+                # If they are totally out of bounds / logically invalid, skip them
+                candidate.start_time = min_time
+                candidate.end_time = max_time
+
+        return parsed_response
+    except (json.JSONDecodeError, ValueError, TypeError) as e:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Received malformed response from the AI provider."
+        )
 
 
 if __name__ == "__main__":
