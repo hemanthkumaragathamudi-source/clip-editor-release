@@ -348,6 +348,22 @@ def test_analyze_highlights_provider_failure():
 
 
 @mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
+def test_analyze_highlights_unexpected_exception():
+    with mock.patch('main.genai.Client') as MockClient:
+        mock_instance = MockClient.return_value
+
+        mock_instance.models.generate_content.side_effect = Exception("Secret raw error message")
+
+        response = client.post("/analyze-highlights", json={
+            "segments": [{"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}],
+        })
+
+        assert response.status_code == 502
+        assert response.json()["detail"] == "An unexpected error occurred while communicating with Gemini API."
+        assert "Secret raw error message" not in response.json()["detail"]
+
+
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
 def test_analyze_highlights_malformed_response():
     class FakeResponse:
         @property
@@ -365,7 +381,6 @@ def test_analyze_highlights_malformed_response():
         assert response.status_code == 200
         assert len(response.json()["candidates"]) == 0
         assert "response was malformed" in response.json()["notice"]
-
 def test_transcribe_provider_failure():
 
     with mock.patch('shutil.which', return_value="/usr/bin/ffmpeg"), \
