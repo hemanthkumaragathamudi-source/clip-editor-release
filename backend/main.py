@@ -7,6 +7,7 @@ import subprocess
 import glob
 import httpx
 import math
+import logging
 from typing import List, Optional
 from fastapi import FastAPI, HTTPException, status
 from pydantic import BaseModel, Field
@@ -14,6 +15,7 @@ from google import genai
 from google.genai import types
 from google.genai.errors import APIError
 
+logger = logging.getLogger(__name__)
 app = FastAPI()
 
 class TranscriptionRequest(BaseModel):
@@ -44,11 +46,11 @@ class AnalyzeHighlightsRequest(BaseModel):
     exclude_clips: Optional[List[ExcludedClip]] = None
 
 class ScoreBreakdown(BaseModel):
-    hook_strength: float
-    retention_potential: float
-    emotional_impact_or_usefulness: float
-    standalone_clarity: float
-    shareability_or_discussion_potential: float
+    hook_strength: float = Field(ge=0, le=10)
+    retention_potential: float = Field(ge=0, le=10)
+    emotional_impact_or_usefulness: float = Field(ge=0, le=10)
+    standalone_clarity: float = Field(ge=0, le=10)
+    shareability_or_discussion_potential: float = Field(ge=0, le=10)
 
 class HighlightCandidate(BaseModel):
     rank: int = 0
@@ -74,11 +76,11 @@ class AnalyzeHighlightsResponse(BaseModel):
     notice: Optional[str] = None
 
 class ScoreBreakdownOutput(BaseModel):
-    hook_strength: float
-    retention_potential: float
-    emotional_impact_or_usefulness: float
-    standalone_clarity: float
-    shareability_or_discussion_potential: float
+    hook_strength: float = Field(ge=0, le=10)
+    retention_potential: float = Field(ge=0, le=10)
+    emotional_impact_or_usefulness: float = Field(ge=0, le=10)
+    standalone_clarity: float = Field(ge=0, le=10)
+    shareability_or_discussion_potential: float = Field(ge=0, le=10)
 
 class HighlightCandidateOutput(BaseModel):
     suggested_title: str
@@ -272,9 +274,6 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
                 detail="Invalid timestamps in transcript segments."
             )
 
-    min_time = min(seg.start_time for seg in request.segments)
-    max_time = max(seg.end_time for seg in request.segments)
-
     # Chunking strategy:
     # Target chunk size: 1200 words. Overlap: 150 words.
     chunks = []
@@ -349,15 +348,25 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
                     temperature=0.7,
                 ),
             )
+
         except APIError as e:
             status_code = e.code if e.code else status.HTTP_502_BAD_GATEWAY
 
-            # Map known status codes to FastAPI status codes
+            # Keep provider diagnostics in server logs, not API responses.
+            logger.error(
+                "Gemini API request failed (status=%s): %s",
+                status_code,
+                e,
+                exc_info=True,
+            )
+
+            # Map known status codes to safe client-facing messages.
             if status_code == 401 or status_code == 403:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Authentication failed. Please check your Gemini API key."
                 )
+
             elif status_code == 429:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -366,7 +375,7 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
 
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Gemini API returned an error: {e.message}"
+                detail="Gemini service is temporarily unavailable. Please try again later."
             )
         except Exception:
             raise HTTPException(
@@ -378,30 +387,40 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
             content = response.text
             import json
             parsed_content = json.loads(content)
-
             chunk_candidates = []
+
+            # Determine the valid timestamp range for this transcript chunk.
+            chunk_min_time = min(seg.start_time for seg in chunk_segments)
+            chunk_max_time = max(seg.end_time for seg in chunk_segments)
+
             for item in parsed_content.get("candidates", []):
                 # Apply model validation dynamically
                 try:
                     candidate = HighlightCandidate(**item)
                 except Exception:
-                    continue # Skip invalid candidates
+                    continue  # Skip invalid candidates
 
-                # Logic validation
-                if not (math.isfinite(candidate.start_time) and math.isfinite(candidate.end_time)):
+                # Validate timestamp values
+                if not (
+                    math.isfinite(candidate.start_time)
+                    and math.isfinite(candidate.end_time)
+                ):
                     continue
+
                 if candidate.end_time <= candidate.start_time:
                     continue
-                if candidate.estimated_duration_seconds <= 0:
-                    candidate.estimated_duration_seconds = candidate.end_time - candidate.start_time
 
-                # Transcript boundary checks
-                if candidate.start_time < min_time:
-                    candidate.start_time = min_time
-                if candidate.end_time > max_time:
-                    candidate.end_time = max_time
-                if candidate.start_time >= candidate.end_time:
+                # Reject candidates outside their source chunk.
+                if (
+                    candidate.start_time < chunk_min_time
+                    or candidate.end_time > chunk_max_time
+                ):
                     continue
+
+                # Calculate duration from the validated timestamps.
+                candidate.estimated_duration_seconds = (
+                    candidate.end_time - candidate.start_time
+                )
 
                 chunk_candidates.append(candidate)
 
@@ -415,29 +434,50 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
     if len(chunks) > 1:
         global_notice = "Transcript was long and processed in chunks. Recommendations were globally consolidated."
 
-    # Deduplication
-    unique_candidates = []
-    for candidate in all_candidates:
-        is_duplicate = False
-        to_remove = None
-        for existing in unique_candidates:
-            # Substantial overlap check (e.g., more than 50% of the shorter clip overlaps)
-            overlap_start = max(candidate.start_time, existing.start_time)
-            overlap_end = min(candidate.end_time, existing.end_time)
-            if overlap_end > overlap_start:
-                overlap_duration = overlap_end - overlap_start
-                candidate_duration = candidate.end_time - candidate.start_time
-                existing_duration = existing.end_time - existing.start_time
-                if overlap_duration > 0.5 * min(candidate_duration, existing_duration):
-                    is_duplicate = True
-                    # Keep the one with the higher score
-                    if candidate.overall_score > existing.overall_score:
-                        to_remove = existing
-                        is_duplicate = False # Add the new one instead
-                    break
+    # Deduplication: prioritize higher-scoring candidates.
+    ranked_candidates = sorted(
+        all_candidates,
+        key=lambda candidate: candidate.overall_score,
+        reverse=True,
+    )
 
-        if to_remove:
-            unique_candidates.remove(to_remove)
+    unique_candidates = []
+
+    for candidate in ranked_candidates:
+        is_duplicate = False
+
+        for existing in unique_candidates:
+            # Calculate overlap between the two candidates.
+            overlap_start = max(
+                candidate.start_time,
+                existing.start_time,
+            )
+            overlap_end = min(
+                candidate.end_time,
+                existing.end_time,
+            )
+
+            if overlap_end <= overlap_start:
+                continue
+
+            overlap_duration = overlap_end - overlap_start
+
+            candidate_duration = (
+                candidate.end_time - candidate.start_time
+            )
+            existing_duration = (
+                existing.end_time - existing.start_time
+            )
+
+            shorter_duration = min(
+                candidate_duration,
+                existing_duration,
+            )
+
+            # More than 50% overlap of the shorter clip means duplicate.
+            if overlap_duration > 0.5 * shorter_duration:
+                is_duplicate = True
+                break
 
         if not is_duplicate:
             unique_candidates.append(candidate)
