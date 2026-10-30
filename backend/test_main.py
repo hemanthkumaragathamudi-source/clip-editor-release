@@ -1,5 +1,6 @@
 import os
 import tempfile
+import pytest
 from unittest import mock
 from fastapi.testclient import TestClient
 from main import app
@@ -344,7 +345,10 @@ def test_analyze_highlights_provider_failure():
         })
 
         assert response.status_code == 502
-        assert "Gemini API returned an error: Internal Server Error" in response.json()["detail"]
+        assert response.json()["detail"] == (
+            "Gemini service is temporarily unavailable. Please try again later."
+        )
+        assert "Internal Server Error" not in response.json()["detail"]
 
 
 @mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
@@ -417,3 +421,184 @@ def test_transcribe_provider_failure():
                 finally:
                     if os.path.exists("fake_chunk.mp3"):
                         os.remove("fake_chunk.mp3")
+def test_score_breakdown_accepts_valid_scores():
+    from main import ScoreBreakdown
+
+    scores = ScoreBreakdown(
+        hook_strength=8.5,
+        retention_potential=9.0,
+        emotional_impact_or_usefulness=7.5,
+        standalone_clarity=8.0,
+        shareability_or_discussion_potential=9.5,
+    )
+
+    assert scores.hook_strength == 8.5
+
+
+def test_score_breakdown_rejects_scores_above_10():
+    from main import ScoreBreakdown
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ScoreBreakdown(
+            hook_strength=11,
+            retention_potential=9,
+            emotional_impact_or_usefulness=8,
+            standalone_clarity=8,
+            shareability_or_discussion_potential=9,
+        )
+
+
+def test_score_breakdown_rejects_scores_below_0():
+    from main import ScoreBreakdown
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ScoreBreakdown(
+            hook_strength=-1,
+            retention_potential=9,
+            emotional_impact_or_usefulness=8,
+            standalone_clarity=8,
+            shareability_or_discussion_potential=9,
+        )
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
+def test_analyze_highlights_rejects_candidates_outside_source_chunk():
+    import json
+
+    def make_candidate(title, start, end, score):
+        return {
+            "suggested_title": title,
+            "start_time": start,
+            "end_time": end,
+            "estimated_duration_seconds": 999,
+            "opening_words": "Start",
+            "closing_words": "End",
+            "core_moment": "Core moment",
+            "why_it_could_work": "Reason",
+            "hook_assessment": "Good hook",
+            "suggested_on_screen_hook": None,
+            "editing_notes": "Editing notes",
+            "context_or_risk_notes": "None",
+            "overall_score": score,
+            "score_rationale": "Strong moment",
+            "score_breakdown": {
+                "hook_strength": score,
+                "retention_potential": score,
+                "emotional_impact_or_usefulness": score,
+                "standalone_clarity": score,
+                "shareability_or_discussion_potential": score,
+            },
+        }
+
+    class FakeResponse:
+        @property
+        def text(self):
+            return json.dumps({
+                "candidates": [
+                    make_candidate("First chunk candidate", 10, 20, 9),
+                    make_candidate("Second chunk candidate", 70, 80, 8),
+                    make_candidate("Invalid candidate", 95, 110, 10),
+                ]
+            })
+
+    segments = [
+        {
+            "start_time": float(i),
+            "end_time": float(i + 1),
+            "text": "word " * 20,
+        }
+        for i in range(100)
+    ]
+
+    with mock.patch("main.genai.Client") as MockClient:
+        mock_instance = MockClient.return_value
+        mock_instance.models.generate_content.return_value = FakeResponse()
+
+        response = client.post(
+            "/analyze-highlights",
+            json={"segments": segments},
+        )
+
+    assert response.status_code == 200
+
+    candidates = response.json()["candidates"]
+    titles = {candidate["suggested_title"] for candidate in candidates}
+
+    assert titles == {
+        "First chunk candidate",
+        "Second chunk candidate",
+    }
+    assert len(candidates) == 2
+    for candidate in candidates:
+        expected_duration = candidate["end_time"] - candidate["start_time"]
+        assert candidate["estimated_duration_seconds"] == expected_duration
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
+def test_analyze_highlights_replaces_all_lower_scoring_overlaps():
+    import json
+
+    def make_candidate(title, start, end, score):
+        return {
+            "suggested_title": title,
+            "start_time": start,
+            "end_time": end,
+            "estimated_duration_seconds": end - start,
+            "opening_words": "Start",
+            "closing_words": "End",
+            "core_moment": "Core",
+            "why_it_could_work": "Reason",
+            "hook_assessment": "Good",
+            "suggested_on_screen_hook": None,
+            "editing_notes": "Notes",
+            "context_or_risk_notes": "None",
+            "overall_score": score,
+            "score_rationale": "Rationale",
+            "score_breakdown": {
+                "hook_strength": score,
+                "retention_potential": score,
+                "emotional_impact_or_usefulness": score,
+                "standalone_clarity": score,
+                "shareability_or_discussion_potential": score,
+            },
+        }
+
+    class FakeResponse:
+        def __init__(self, candidates):
+            self.text = json.dumps({"candidates": candidates})
+
+    segments = [
+        {
+            "start_time": float(i),
+            "end_time": float(i + 1),
+            "text": "word " * 20,
+        }
+        for i in range(100)
+    ]
+
+    first_chunk_response = FakeResponse([
+        make_candidate("Candidate A", 53, 57, 7),
+        make_candidate("Candidate B", 56, 60, 8),
+    ])
+
+    second_chunk_response = FakeResponse([
+        make_candidate("Candidate C", 54, 59, 10),
+    ])
+
+    with mock.patch("main.genai.Client") as MockClient:
+        mock_instance = MockClient.return_value
+        mock_instance.models.generate_content.side_effect = [
+            first_chunk_response,
+            second_chunk_response,
+        ]
+
+        response = client.post(
+            "/analyze-highlights",
+            json={"segments": segments},
+        )
+
+    assert response.status_code == 200
+
+    candidates = response.json()["candidates"]
+
+    assert len(candidates) == 1
+    assert candidates[0]["suggested_title"] == "Candidate C"
+    assert candidates[0]["overall_score"] == 10
