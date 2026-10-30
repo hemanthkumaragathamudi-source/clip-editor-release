@@ -102,6 +102,26 @@ class HighlightCandidateOutput(BaseModel):
 class AnalyzeHighlightsOutput(BaseModel):
     candidates: List[HighlightCandidateOutput]
 
+class ClipExportItem(BaseModel):
+    id: str
+    title: str
+    start_time: float
+    end_time: float
+
+class ExportClipRequest(BaseModel):
+    video_path: str
+    clips: List[ClipExportItem]
+
+class ExportClipResult(BaseModel):
+    id: str
+    filename: str
+    output_path: str
+    success: bool
+    error: Optional[str] = None
+
+class ExportClipResponse(BaseModel):
+    results: List[ExportClipResult]
+
 
 @app.get("/health")
 def health_check():
@@ -501,6 +521,82 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
         return AnalyzeHighlightsResponse(candidates=[], notice=notice)
 
     return AnalyzeHighlightsResponse(candidates=final_candidates, notice=global_notice)
+
+@app.post("/export-clips", response_model=ExportClipResponse)
+def export_clips(request: ExportClipRequest):
+    check_ffmpeg()
+    validate_video_file(request.video_path)
+
+    # Use a specific output directory next to the video or a user document folder.
+    # For now, let's create a directory called 'ClipEditorExports' next to the video.
+    video_dir = os.path.dirname(request.video_path)
+    export_dir = os.path.join(video_dir, "ClipEditorExports")
+    os.makedirs(export_dir, exist_ok=True)
+
+    results: List[ExportClipResult] = []
+
+    for clip in request.clips:
+        if clip.start_time < 0 or clip.end_time <= clip.start_time:
+            results.append(ExportClipResult(
+                id=clip.id,
+                filename="",
+                output_path="",
+                success=False,
+                error="Invalid timestamps: start and end must be >= 0, and end must be > start."
+            ))
+            continue
+
+        # Sanitize filename
+        import re
+        safe_title = re.sub(r'[^\w\s-]', '', clip.title).strip().replace(' ', '_')
+        if not safe_title:
+            safe_title = f"clip_{clip.id}"
+
+        filename = f"{safe_title}_{clip.id}.mp4"
+        output_path = os.path.join(export_dir, filename)
+
+        # Avoid overwriting
+        counter = 1
+        while os.path.exists(output_path):
+            filename = f"{safe_title}_{clip.id}_{counter}.mp4"
+            output_path = os.path.join(export_dir, filename)
+            counter += 1
+
+        duration = clip.end_time - clip.start_time
+
+        # FFmpeg command for copying streams (fastest, but might not be frame-accurate on all files)
+        # Using -ss before -i is faster, but can be less accurate. For copying, we often need it before or after.
+        # Let's use it after -i for exact cutting when re-encoding, but with -c copy, before -i is common.
+        # Actually -ss {start} -i {video} -t {duration} -c copy is standard.
+        command = [
+            "ffmpeg",
+            "-y", # Overwrite if needed (though we avoid it above)
+            "-ss", str(clip.start_time),
+            "-i", request.video_path,
+            "-t", str(duration),
+            "-c", "copy",
+            output_path
+        ]
+
+        try:
+            subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            results.append(ExportClipResult(
+                id=clip.id,
+                filename=filename,
+                output_path=output_path,
+                success=True
+            ))
+        except subprocess.CalledProcessError as e:
+            logger.error("FFmpeg export failed for clip %s: %s", clip.id, e)
+            results.append(ExportClipResult(
+                id=clip.id,
+                filename=filename,
+                output_path=output_path,
+                success=False,
+                error="FFmpeg export failed."
+            ))
+
+    return ExportClipResponse(results=results)
 
 
 if __name__ == "__main__":

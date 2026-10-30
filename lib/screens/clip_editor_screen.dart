@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import '../models/transcript_item.dart';
 import '../widgets/video_input_section.dart';
@@ -44,6 +45,7 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   final List<ExcludedClip> _exclusionHistory = [];
   int _requestedCount = 5;
   bool _isAnalyzing = false;
+  bool _isExporting = false;
   String? _analysisNotice;
 
   @override
@@ -271,19 +273,114 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
     }
   }
 
-  void _handleCreateClips() {
+  Future<void> _handleCreateClips() async {
+    if (_selectedVideoFilename == null || _selectedCandidateIds.isEmpty) return;
+
+    if (_isExporting) {
+      return;
+    }
+
+    setState(() {
+      _isExporting = true;
+    });
+
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Clip export not available in this milestone.'),
+      SnackBar(
+        content: Text('Exporting ${_selectedCandidateIds.length} clip(s)...'),
+        duration: const Duration(seconds: 2),
       ),
     );
+
+    final clipsToExport = _candidates
+        .where((c) => _selectedCandidateIds.contains(c.clipId))
+        .map((c) => {
+              'id': c.clipId,
+              'title': c.suggestedTitle,
+              'start_time': c.startTime,
+              'end_time': c.endTime,
+            })
+        .toList();
+
+    try {
+      final results = await _backendService.exportClips(
+        videoPath: _selectedVideoFilename!,
+        clips: clipsToExport,
+      );
+
+      if (!mounted) return;
+
+      int successCount = 0;
+      int failureCount = 0;
+
+      setState(() {
+        for (var result in results) {
+          if (result['success'] == true) {
+            successCount++;
+            final filename = result['filename'] as String;
+            if (!_completedClips.contains(filename)) {
+              _completedClips.add(filename);
+            }
+          } else {
+            failureCount++;
+          }
+        }
+      });
+
+      if (successCount > 0 && failureCount == 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Successfully exported $successCount clip(s).')),
+        );
+      } else if (successCount > 0 && failureCount > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Exported $successCount clip(s), but $failureCount failed.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      } else if (failureCount > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to export $failureCount clip(s).'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Export failed: $e'),
+            backgroundColor: Colors.red,
+            duration: const Duration(seconds: 5),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isExporting = false;
+        });
+      }
+    }
   }
 
   void _handleOpenFolder() {
-    // Illustrative logic to open the output folder
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Opened output folder (Illustrative)')),
-    );
+    if (_selectedVideoFilename == null) return;
+
+    // In this milestone, the backend creates a 'ClipEditorExports' folder
+    // next to the selected video file.
+    try {
+      final String dir = '${_selectedVideoFilename!.substring(0, _selectedVideoFilename!.lastIndexOf(RegExp(r'[\\/]')))}\\ClipEditorExports';
+      Process.start('explorer.exe', [dir]);
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to open folder: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
   }
 
   @override
@@ -464,7 +561,7 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
                   ),
                   ExportControlsSection(
                     selectedCount: _selectedCandidateIds.length,
-                    onCreateClips: _handleCreateClips,
+                    onCreateClips: _isExporting ? () {} : _handleCreateClips,
                   ),
                   CompletedClipsSection(
                     completedClips: _completedClips,

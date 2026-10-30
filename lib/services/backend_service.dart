@@ -148,6 +148,37 @@ class BackendService {
     }
   }
 
+  Future<List<Map<String, dynamic>>> exportClips({
+    required String videoPath,
+    required List<Map<String, dynamic>> clips,
+  }) async {
+    if (_port == null || !_isHealthy) {
+      throw Exception('Backend is not available');
+    }
+
+    final uri = Uri.parse('http://127.0.0.1:$_port/export-clips');
+
+    final bodyData = {
+      'video_path': videoPath,
+      'clips': clips,
+    };
+
+    final response = await http.post(
+      uri,
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode(bodyData),
+    );
+
+    if (response.statusCode == 200) {
+      final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+      final results = decoded['results'] as List<dynamic>;
+      return results.cast<Map<String, dynamic>>();
+    } else {
+      final errorBody = jsonDecode(response.body);
+      throw Exception(errorBody['detail'] ?? 'Failed to export clips');
+    }
+  }
+
   // Exposed for testing
   Future<bool> checkHealth(
     int port, {
