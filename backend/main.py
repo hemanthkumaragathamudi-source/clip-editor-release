@@ -10,6 +10,9 @@ import math
 from typing import List, Optional
 from fastapi import FastAPI, HTTPException, status
 from pydantic import BaseModel, Field
+from google import genai
+from google.genai import types
+from google.genai.errors import APIError
 
 app = FastAPI()
 
@@ -69,6 +72,33 @@ class HighlightCandidate(BaseModel):
 class AnalyzeHighlightsResponse(BaseModel):
     candidates: List[HighlightCandidate]
     notice: Optional[str] = None
+
+class ScoreBreakdownOutput(BaseModel):
+    hook_strength: float
+    retention_potential: float
+    emotional_impact_or_usefulness: float
+    standalone_clarity: float
+    shareability_or_discussion_potential: float
+
+class HighlightCandidateOutput(BaseModel):
+    suggested_title: str
+    start_time: float
+    end_time: float
+    estimated_duration_seconds: float
+    opening_words: str
+    closing_words: str
+    core_moment: str
+    why_it_could_work: str
+    hook_assessment: str
+    suggested_on_screen_hook: Optional[str] = None
+    editing_notes: str
+    context_or_risk_notes: str
+    overall_score: float
+    score_rationale: str
+    score_breakdown: ScoreBreakdownOutput
+
+class AnalyzeHighlightsOutput(BaseModel):
+    candidates: List[HighlightCandidateOutput]
 
 
 @app.get("/health")
@@ -218,11 +248,15 @@ def transcribe_video(request: TranscriptionRequest):
 
 @app.post("/analyze-highlights", response_model=AnalyzeHighlightsResponse)
 def analyze_highlights(request: AnalyzeHighlightsRequest):
-    if not request.api_key or not request.api_key.strip():
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key or not api_key.strip():
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="API key is required for analysis."
+            detail="Gemini API key is not configured in the backend environment."
         )
+
+    gemini_model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite")
+    client = genai.Client(api_key=api_key.strip())
 
     if not request.segments:
         raise HTTPException(
@@ -242,7 +276,7 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
     max_time = max(seg.end_time for seg in request.segments)
 
     # Chunking strategy:
-    # Target chunk size: 3000 words. Overlap: 500 words.
+    # Target chunk size: 1200 words. Overlap: 150 words.
     chunks = []
     current_chunk_segments = []
     current_word_count = 0
@@ -253,14 +287,14 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
         current_chunk_segments.append(seg)
         current_word_count += words
 
-        if current_word_count >= 3000:
+        if current_word_count >= 1200:
             chunks.append(current_chunk_segments)
-            # Retain the last 500 words as overlap
+            # Retain the last 150 words as overlap
             overlap_segments = []
             overlap_word_count = 0
             for s in reversed(current_chunk_segments):
                 w = len(s.text.split())
-                if overlap_word_count + w > 500:
+                if overlap_word_count + w > 150:
                     break
                 overlap_segments.insert(0, s)
                 overlap_word_count += w
@@ -274,11 +308,6 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
     all_candidates: List[HighlightCandidate] = []
     global_notice = None
 
-    headers = {
-        "Authorization": f"Bearer {request.api_key.strip()}",
-        "Content-Type": "application/json"
-    }
-
     # Format exclude clips for the prompt
     exclude_text = ""
     if request.exclude_clips:
@@ -291,6 +320,7 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
     for chunk_index, chunk_segments in enumerate(chunks):
         transcript_text = "\n".join([f"[{seg.start_time:.2f} - {seg.end_time:.2f}] {seg.text}" for seg in chunk_segments])
 
+        # We request a small number of candidates per chunk (e.g. 2-3) to avoid exceeding token limits
         prompt = (
             "You are an expert short-form video editor, content strategist, and viral-moment researcher. "
             "Identify strong, self-contained moments from the transcript that would make great standalone clips (for YouTube Shorts or Instagram Reels).\n\n"
@@ -303,81 +333,49 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
             "6. Provide the opening and closing words of the clip.\n"
             "7. Never invent dialogue or timestamps. If timestamps are unreliable, estimate only when supported by structure.\n"
             "8. STRICT NON-REPETITION: Compare candidates with the exclusion list provided below (if any) and DO NOT include substantially overlapping moments or reworded versions of excluded clips.\n"
-            f"9. Return ONLY a JSON object that matches this exact schema:\n"
-            "{\n"
-            '  "candidates": [\n'
-            "    {\n"
-            '      "suggested_title": "string",\n'
-            '      "start_time": float,\n'
-            '      "end_time": float,\n'
-            '      "estimated_duration_seconds": float,\n'
-            '      "opening_words": "string",\n'
-            '      "closing_words": "string",\n'
-            '      "core_moment": "string",\n'
-            '      "why_it_could_work": "string",\n'
-            '      "hook_assessment": "string",\n'
-            '      "suggested_on_screen_hook": "string or null",\n'
-            '      "editing_notes": "string",\n'
-            '      "context_or_risk_notes": "string",\n'
-            '      "overall_score": float,\n'
-            '      "score_rationale": "string",\n'
-            '      "score_breakdown": {\n'
-            '          "hook_strength": float,\n'
-            '          "retention_potential": float,\n'
-            '          "emotional_impact_or_usefulness": float,\n'
-            '          "standalone_clarity": float,\n'
-            '          "shareability_or_discussion_potential": float\n'
-            '      }\n'
-            "    }\n"
-            "  ]\n"
-            "}\n"
+            "9. Limit your response to 2 or 3 of the very best candidates.\n"
             f"{exclude_text}\n"
             "TRANSCRIPT:\n"
             f"{transcript_text}"
         )
 
-        data = {
-            "model": "llama3-8b-8192",
-            "messages": [
-                {"role": "system", "content": "You are a helpful assistant that returns ONLY structured JSON as requested."},
-                {"role": "user", "content": prompt}
-            ],
-            "response_format": {"type": "json_object"}
-        }
-
         try:
-            with httpx.Client(timeout=120.0) as client:
-                response = client.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers=headers,
-                    json=data
-                )
-        except httpx.RequestError as e:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Failed to communicate with Groq API: {str(e)}"
+            response = client.models.generate_content(
+                model=gemini_model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=AnalyzeHighlightsOutput,
+                    temperature=0.7,
+                ),
             )
+        except APIError as e:
+            status_code = e.code if e.code else status.HTTP_502_BAD_GATEWAY
 
-        if response.status_code != 200:
-            try:
-                error_detail = response.json().get("error", {}).get("message", response.text)
-            except:
-                error_detail = response.text
-
-            if response.status_code == 401:
+            # Map known status codes to FastAPI status codes
+            if status_code == 401 or status_code == 403:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Invalid API key."
+                    detail="Authentication failed. Please check your Gemini API key."
+                )
+            elif status_code == 429:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Gemini API quota exceeded or rate limit reached."
                 )
 
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"Groq API returned an error: {error_detail}"
+                detail=f"Gemini API returned an error: {e.message}"
+            )
+        except Exception as e:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="An unexpected error occurred while communicating with Gemini API."
             )
 
         try:
-            result_json = response.json()
-            content = result_json.get("choices", [{}])[0].get("message", {}).get("content", "{}")
+            content = response.text
             import json
             parsed_content = json.loads(content)
 

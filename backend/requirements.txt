@@ -2,3 +2,4 @@ fastapi
 uvicorn
 pytest
 httpx
+google-genai==2.34.0

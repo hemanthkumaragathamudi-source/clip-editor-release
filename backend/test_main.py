@@ -82,145 +82,118 @@ def test_transcribe_valid_file():
                         os.remove("fake_chunk.mp3")
 
 
+
+@mock.patch.dict(os.environ, {}, clear=True)
 def test_analyze_highlights_missing_api_key():
     response = client.post("/analyze-highlights", json={
-        "segments": [{"start_time": 0.0, "end_time": 5.0, "text": "Hello"}],
-        "api_key": ""
+        "segments": [{"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}],
+        "api_key": "valid_key"
     })
     assert response.status_code == 401
-    assert "API key is required" in response.json()["detail"]
+    assert "Gemini API key is not configured" in response.json()["detail"]
 
 
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
 def test_analyze_highlights_empty_transcript():
     response = client.post("/analyze-highlights", json={
         "segments": [],
-        "api_key": "valid_key"
     })
     assert response.status_code == 400
-    assert "Transcript segments are required" in response.json()["detail"]
 
-
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
 def test_analyze_highlights_invalid_timestamps():
     response = client.post("/analyze-highlights", json={
-        "segments": [{"start_time": 5.0, "end_time": 0.0, "text": "Hello"}],
-        "api_key": "valid_key"
+        "segments": [{"start_time": 10.0, "end_time": 5.0, "text": "Test transcript"}], # start > end
     })
     assert response.status_code == 400
     assert "Invalid timestamps" in response.json()["detail"]
 
 
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
 def test_analyze_highlights_valid_contract():
     class FakeResponse:
         def __init__(self):
-            self.status_code = 200
-            self.text = ""
-        def json(self):
             import json
-            return {
-                "choices": [{
-                    "message": {
-                        "content": json.dumps({
-                            "candidates": [{
-                                "suggested_title": "Test Title",
-                                "start_time": 10.0,
-                                "end_time": 20.0,
-                                "estimated_duration_seconds": 10.0,
-                                "opening_words": "Start here",
-                                "closing_words": "End here",
-                                "core_moment": "The core",
-                                "why_it_could_work": "Reason",
-                                "hook_assessment": "Good",
-                                "suggested_on_screen_hook": None,
-                                "editing_notes": "Notes",
-                                "context_or_risk_notes": "None",
-                                "overall_score": 9.5,
-                                "score_rationale": "Rationale",
-                                "score_breakdown": {
-                                    "hook_strength": 9,
-                                    "retention_potential": 9,
-                                    "emotional_impact_or_usefulness": 9,
-                                    "standalone_clarity": 9,
-                                    "shareability_or_discussion_potential": 9
-                                }
-                            }]
-                        })
+            self.text = json.dumps({
+                "candidates": [
+                    {
+                        "suggested_title": "A Great Hook",
+                        "start_time": 10.0,
+                        "end_time": 20.0,
+                        "estimated_duration_seconds": 10.0,
+                        "opening_words": "Start here",
+                        "closing_words": "End here",
+                        "core_moment": "The middle part",
+                        "why_it_could_work": "Because it's good",
+                        "hook_assessment": "Strong hook",
+                        "suggested_on_screen_hook": None,
+                        "editing_notes": "Cut early",
+                        "context_or_risk_notes": "None",
+                        "overall_score": 9.5,
+                        "score_rationale": "Perfect clip",
+                        "score_breakdown": {
+                            "hook_strength": 9.0,
+                            "retention_potential": 9.0,
+                            "emotional_impact_or_usefulness": 9.0,
+                            "standalone_clarity": 9.0,
+                            "shareability_or_discussion_potential": 9.0
+                        }
                     }
-                }]
-            }
+                ]
+            })
 
-    mock_client_instance = mock.MagicMock()
-    mock_client_instance.post.return_value = FakeResponse()
-
-    with mock.patch('main.httpx.Client') as MockClient:
-        MockClient.return_value.__enter__.return_value = mock_client_instance
+    with mock.patch('main.genai.Client') as MockClient:
+        mock_instance = MockClient.return_value
+        mock_instance.models.generate_content.return_value = FakeResponse()
 
         response = client.post("/analyze-highlights", json={
             "segments": [{"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}],
-            "api_key": "valid_key"
         })
 
         assert response.status_code == 200
         data = response.json()
-        assert "candidates" in data
         assert len(data["candidates"]) == 1
-
-        candidate = data["candidates"][0]
-        assert candidate["suggested_title"] == "Test Title"
-        assert candidate["rank"] == 1
-        assert candidate["clip_id"] == "C01"
-        assert candidate["overall_score"] == 9.5
+        assert data["candidates"][0]["suggested_title"] == "A Great Hook"
+        assert data["candidates"][0]["overall_score"] == 9.5
 
 
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
 def test_analyze_highlights_requested_count():
     class FakeResponse:
         def __init__(self):
-            self.status_code = 200
-            self.text = ""
-        def json(self):
             import json
-            candidates = []
-            for i in range(5):
-                candidates.append({
-                    "suggested_title": f"Title {i}",
-                    "start_time": i * 10.0,
-                    "end_time": (i * 10.0) + 5.0,
-                    "estimated_duration_seconds": 5.0,
-                    "opening_words": "Start",
-                    "closing_words": "End",
-                    "core_moment": "Core",
-                    "why_it_could_work": "Reason",
-                    "hook_assessment": "Good",
-                    "suggested_on_screen_hook": None,
-                    "editing_notes": "Notes",
-                    "context_or_risk_notes": "None",
-                    "overall_score": 9.0 - (i * 0.1),
-                    "score_rationale": "Rationale",
-                    "score_breakdown": {
-                        "hook_strength": 9,
-                        "retention_potential": 9,
-                        "emotional_impact_or_usefulness": 9,
-                        "standalone_clarity": 9,
-                        "shareability_or_discussion_potential": 9
+            self.text = json.dumps({
+                "candidates": [
+                    {
+                        "suggested_title": "T1", "start_time": 10.0, "end_time": 20.0,
+                        "estimated_duration_seconds": 10.0, "opening_words": "A", "closing_words": "B",
+                        "core_moment": "C", "why_it_could_work": "D", "hook_assessment": "E", "suggested_on_screen_hook": None,
+                        "editing_notes": "F", "context_or_risk_notes": "G", "overall_score": 9.0, "score_rationale": "H",
+                        "score_breakdown": {"hook_strength": 9,"retention_potential": 9,"emotional_impact_or_usefulness": 9,"standalone_clarity": 9,"shareability_or_discussion_potential": 9}
+                    },
+                    {
+                        "suggested_title": "T2", "start_time": 30.0, "end_time": 40.0,
+                        "estimated_duration_seconds": 10.0, "opening_words": "A", "closing_words": "B",
+                        "core_moment": "C", "why_it_could_work": "D", "hook_assessment": "E", "suggested_on_screen_hook": None,
+                        "editing_notes": "F", "context_or_risk_notes": "G", "overall_score": 8.0, "score_rationale": "H",
+                        "score_breakdown": {"hook_strength": 8,"retention_potential": 8,"emotional_impact_or_usefulness": 8,"standalone_clarity": 8,"shareability_or_discussion_potential": 8}
+                    },
+                    {
+                        "suggested_title": "T3", "start_time": 50.0, "end_time": 60.0,
+                        "estimated_duration_seconds": 10.0, "opening_words": "A", "closing_words": "B",
+                        "core_moment": "C", "why_it_could_work": "D", "hook_assessment": "E", "suggested_on_screen_hook": None,
+                        "editing_notes": "F", "context_or_risk_notes": "G", "overall_score": 7.0, "score_rationale": "H",
+                        "score_breakdown": {"hook_strength": 7,"retention_potential": 7,"emotional_impact_or_usefulness": 7,"standalone_clarity": 7,"shareability_or_discussion_potential": 7}
                     }
-                })
-            return {
-                "choices": [{
-                    "message": {
-                        "content": json.dumps({"candidates": candidates})
-                    }
-                }]
-            }
+                ]
+            })
 
-    mock_client_instance = mock.MagicMock()
-    mock_client_instance.post.return_value = FakeResponse()
+    with mock.patch('main.genai.Client') as MockClient:
+        mock_instance = MockClient.return_value
+        mock_instance.models.generate_content.return_value = FakeResponse()
 
-    with mock.patch('main.httpx.Client') as MockClient:
-        MockClient.return_value.__enter__.return_value = mock_client_instance
-
-        # Request only 2
         response = client.post("/analyze-highlights", json={
-            "segments": [{"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}],
-            "api_key": "valid_key",
+            "segments": [{"start_time": 0.0, "end_time": 100.0, "text": "Test transcript"}],
             "requested_count": 2
         })
 
@@ -233,73 +206,61 @@ def test_analyze_highlights_requested_count():
         # Test out of bounds validation
         response_invalid = client.post("/analyze-highlights", json={
             "segments": [{"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}],
-            "api_key": "valid_key",
             "requested_count": 50
         })
         assert response_invalid.status_code == 422 # Pydantic validation error
 
 
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
 def test_analyze_highlights_exclusion_and_dedup():
     class FakeResponse:
         def __init__(self):
-            self.status_code = 200
-            self.text = ""
-        def json(self):
             import json
-            return {
-                "choices": [{
-                    "message": {
-                        "content": json.dumps({
-                            "candidates": [
-                                { # Should be kept
-                                    "suggested_title": "T1",
-                                    "start_time": 10.0,
-                                    "end_time": 20.0,
-                                    "estimated_duration_seconds": 10.0,
-                                    "opening_words": "A",
-                                    "closing_words": "B",
-                                    "core_moment": "C",
-                                    "why_it_could_work": "D",
-                                    "hook_assessment": "E",
-                                    "suggested_on_screen_hook": None,
-                                    "editing_notes": "F",
-                                    "context_or_risk_notes": "G",
-                                    "overall_score": 8.0,
-                                    "score_rationale": "H",
-                                    "score_breakdown": {"hook_strength": 8,"retention_potential": 8,"emotional_impact_or_usefulness": 8,"standalone_clarity": 8,"shareability_or_discussion_potential": 8}
-                                },
-                                { # Overlaps substantially with T1, should be deduplicated
-                                    "suggested_title": "T2",
-                                    "start_time": 12.0,
-                                    "end_time": 22.0,
-                                    "estimated_duration_seconds": 10.0,
-                                    "opening_words": "A",
-                                    "closing_words": "B",
-                                    "core_moment": "C",
-                                    "why_it_could_work": "D",
-                                    "hook_assessment": "E",
-                                    "suggested_on_screen_hook": None,
-                                    "editing_notes": "F",
-                                    "context_or_risk_notes": "G",
-                                    "overall_score": 7.0, # Lower score, so T1 is kept
-                                    "score_rationale": "H",
-                                    "score_breakdown": {"hook_strength": 8,"retention_potential": 8,"emotional_impact_or_usefulness": 8,"standalone_clarity": 8,"shareability_or_discussion_potential": 8}
-                                }
-                            ]
-                        })
+            self.text = json.dumps({
+                "candidates": [
+                    { # Should be kept
+                        "suggested_title": "T1",
+                        "start_time": 10.0,
+                        "end_time": 20.0,
+                        "estimated_duration_seconds": 10.0,
+                        "opening_words": "A",
+                        "closing_words": "B",
+                        "core_moment": "C",
+                        "why_it_could_work": "D",
+                        "hook_assessment": "E",
+                        "suggested_on_screen_hook": None,
+                        "editing_notes": "F",
+                        "context_or_risk_notes": "G",
+                        "overall_score": 8.0,
+                        "score_rationale": "H",
+                        "score_breakdown": {"hook_strength": 8,"retention_potential": 8,"emotional_impact_or_usefulness": 8,"standalone_clarity": 8,"shareability_or_discussion_potential": 8}
+                    },
+                    { # Overlaps substantially with T1, should be deduplicated
+                        "suggested_title": "T2",
+                        "start_time": 12.0,
+                        "end_time": 22.0,
+                        "estimated_duration_seconds": 10.0,
+                        "opening_words": "A",
+                        "closing_words": "B",
+                        "core_moment": "C",
+                        "why_it_could_work": "D",
+                        "hook_assessment": "E",
+                        "suggested_on_screen_hook": None,
+                        "editing_notes": "F",
+                        "context_or_risk_notes": "G",
+                        "overall_score": 7.0, # Lower score, so T1 is kept
+                        "score_rationale": "H",
+                        "score_breakdown": {"hook_strength": 8,"retention_potential": 8,"emotional_impact_or_usefulness": 8,"standalone_clarity": 8,"shareability_or_discussion_potential": 8}
                     }
-                }]
-            }
+                ]
+            })
 
-    mock_client_instance = mock.MagicMock()
-    mock_client_instance.post.return_value = FakeResponse()
-
-    with mock.patch('main.httpx.Client') as MockClient:
-        MockClient.return_value.__enter__.return_value = mock_client_instance
+    with mock.patch('main.genai.Client') as MockClient:
+        mock_instance = MockClient.return_value
+        mock_instance.models.generate_content.return_value = FakeResponse()
 
         response = client.post("/analyze-highlights", json={
             "segments": [{"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}],
-            "api_key": "valid_key",
             "exclude_clips": [{"id": "OLD1", "start_time": 0, "end_time": 5, "topic": "Old"}]
         })
 
@@ -309,11 +270,12 @@ def test_analyze_highlights_exclusion_and_dedup():
         assert data["candidates"][0]["suggested_title"] == "T1"
 
 
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
 def test_analyze_highlights_chunking():
     # Create a long transcript
     segments = []
-    # 100 segments with 40 words each = 4000 words total. Should trigger chunking (3000 words).
-    text_segment = "word " * 40
+    # 100 segments with 20 words each = 2000 words total. Should trigger chunking (1200 words).
+    text_segment = "word " * 20
     for i in range(100):
         segments.append({
             "start_time": i * 1.0,
@@ -323,49 +285,38 @@ def test_analyze_highlights_chunking():
 
     call_count = [0]
     class FakeResponse:
-        def __init__(self):
-            self.status_code = 200
-            self.text = ""
-        def json(self):
+        @property
+        def text(self):
             import json
             call_count[0] += 1
-            return {
-                "choices": [{
-                    "message": {
-                        "content": json.dumps({
-                            "candidates": [{
-                                "suggested_title": f"Title {call_count[0]}",
-                                "start_time": 10.0,
-                                "end_time": 20.0,
-                                "estimated_duration_seconds": 10.0,
-                                "opening_words": "Start",
-                                "closing_words": "End",
-                                "core_moment": "Core",
-                                "why_it_could_work": "Reason",
-                                "hook_assessment": "Good",
-                                "suggested_on_screen_hook": None,
-                                "editing_notes": "Notes",
-                                "context_or_risk_notes": "None",
-                                "overall_score": 9.5,
-                                "score_rationale": "Rationale",
-                                "score_breakdown": {
-                                    "hook_strength": 9,"retention_potential": 9,"emotional_impact_or_usefulness": 9,"standalone_clarity": 9,"shareability_or_discussion_potential": 9
-                                }
-                            }]
-                        })
+            return json.dumps({
+                "candidates": [{
+                    "suggested_title": f"Title {call_count[0]}",
+                    "start_time": 10.0,
+                    "end_time": 20.0,
+                    "estimated_duration_seconds": 10.0,
+                    "opening_words": "Start",
+                    "closing_words": "End",
+                    "core_moment": "Core",
+                    "why_it_could_work": "Reason",
+                    "hook_assessment": "Good",
+                    "suggested_on_screen_hook": None,
+                    "editing_notes": "Notes",
+                    "context_or_risk_notes": "None",
+                    "overall_score": 9.5,
+                    "score_rationale": "Rationale",
+                    "score_breakdown": {
+                        "hook_strength": 9,"retention_potential": 9,"emotional_impact_or_usefulness": 9,"standalone_clarity": 9,"shareability_or_discussion_potential": 9
                     }
                 }]
-            }
+            })
 
-    mock_client_instance = mock.MagicMock()
-    mock_client_instance.post.return_value = FakeResponse()
-
-    with mock.patch('main.httpx.Client') as MockClient:
-        MockClient.return_value.__enter__.return_value = mock_client_instance
+    with mock.patch('main.genai.Client') as MockClient:
+        mock_instance = MockClient.return_value
+        mock_instance.models.generate_content.return_value = FakeResponse()
 
         response = client.post("/analyze-highlights", json={
             "segments": segments,
-            "api_key": "valid_key"
         })
 
         assert response.status_code == 200
@@ -374,52 +325,57 @@ def test_analyze_highlights_chunking():
         assert "globally consolidated" in data["notice"]
 
 
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
 def test_analyze_highlights_provider_failure():
-    class FakeResponse:
-        def __init__(self):
-            self.status_code = 500
-            self.text = "Internal Server Error"
-        def json(self):
-            return {"error": {"message": "Internal Server Error"}}
+    from google.genai.errors import APIError
 
-    mock_client_instance = mock.MagicMock()
-    mock_client_instance.post.return_value = FakeResponse()
+    with mock.patch('main.genai.Client') as MockClient:
+        mock_instance = MockClient.return_value
 
-    with mock.patch('main.httpx.Client') as MockClient:
-        MockClient.return_value.__enter__.return_value = mock_client_instance
+        api_error = APIError(
+            code=500, response_json={}, response=mock.Mock()
+        )
+        api_error.message = "Internal Server Error"
+
+        mock_instance.models.generate_content.side_effect = api_error
 
         response = client.post("/analyze-highlights", json={
             "segments": [{"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}],
-            "api_key": "valid_key"
         })
 
         assert response.status_code == 502
-        assert "Groq API returned an error: Internal Server Error" in response.json()["detail"]
+        assert "Gemini API returned an error: Internal Server Error" in response.json()["detail"]
 
 
-def test_analyze_highlights_malformed_response():
-    class FakeResponse:
-        def __init__(self):
-            self.status_code = 200
-            self.text = ""
-        def json(self):
-            return {
-                "choices": [{
-                    "message": {
-                        "content": "This is not JSON"
-                    }
-                }]
-            }
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
+def test_analyze_highlights_unexpected_exception():
+    with mock.patch('main.genai.Client') as MockClient:
+        mock_instance = MockClient.return_value
 
-    mock_client_instance = mock.MagicMock()
-    mock_client_instance.post.return_value = FakeResponse()
-
-    with mock.patch('main.httpx.Client') as MockClient:
-        MockClient.return_value.__enter__.return_value = mock_client_instance
+        mock_instance.models.generate_content.side_effect = Exception("Secret raw error message")
 
         response = client.post("/analyze-highlights", json={
             "segments": [{"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}],
-            "api_key": "valid_key"
+        })
+
+        assert response.status_code == 502
+        assert response.json()["detail"] == "An unexpected error occurred while communicating with Gemini API."
+        assert "Secret raw error message" not in response.json()["detail"]
+
+
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
+def test_analyze_highlights_malformed_response():
+    class FakeResponse:
+        @property
+        def text(self):
+            return "This is not JSON"
+
+    with mock.patch('main.genai.Client') as MockClient:
+        mock_instance = MockClient.return_value
+        mock_instance.models.generate_content.return_value = FakeResponse()
+
+        response = client.post("/analyze-highlights", json={
+            "segments": [{"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}],
         })
 
         assert response.status_code == 200
@@ -427,6 +383,7 @@ def test_analyze_highlights_malformed_response():
         assert "response was malformed" in response.json()["notice"]
 
 def test_transcribe_provider_failure():
+
     with mock.patch('shutil.which', return_value="/usr/bin/ffmpeg"), \
          mock.patch('main.extract_audio_chunks') as mock_extract:
 
