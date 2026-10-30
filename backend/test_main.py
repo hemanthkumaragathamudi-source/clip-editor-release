@@ -381,7 +381,6 @@ def test_analyze_highlights_malformed_response():
         assert response.status_code == 200
         assert len(response.json()["candidates"]) == 0
         assert "response was malformed" in response.json()["notice"]
-
 def test_transcribe_provider_failure():
 
     with mock.patch('shutil.which', return_value="/usr/bin/ffmpeg"), \

@@ -368,7 +368,7 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Gemini API returned an error: {e.message}"
             )
-        except Exception as e:
+        except Exception:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="An unexpected error occurred while communicating with Gemini API."
