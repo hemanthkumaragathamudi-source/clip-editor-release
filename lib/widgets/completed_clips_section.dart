@@ -1,13 +1,22 @@
 import 'package:flutter/material.dart';
 
+class ExportedClip {
+  final String filename;
+  final String outputPath;
+
+  ExportedClip({required this.filename, required this.outputPath});
+}
+
 class CompletedClipsSection extends StatelessWidget {
-  final List<String> completedClips;
+  final List<ExportedClip> completedClips;
   final VoidCallback onOpenFolder;
+  final void Function(String)? onOpenClip;
 
   const CompletedClipsSection({
     super.key,
     required this.completedClips,
     required this.onOpenFolder,
+    this.onOpenClip,
   });
 
   @override
@@ -53,9 +62,15 @@ class CompletedClipsSection extends StatelessWidget {
                 physics: const NeverScrollableScrollPhysics(),
                 itemCount: completedClips.length,
                 itemBuilder: (context, index) {
+                  final clip = completedClips[index];
                   return ListTile(
                     leading: const Icon(Icons.video_file),
-                    title: Text(completedClips[index]),
+                    title: Text(clip.filename),
+                    onTap: () {
+                      if (onOpenClip != null) {
+                        onOpenClip!(clip.outputPath);
+                      }
+                    },
                   );
                 },
               ),
