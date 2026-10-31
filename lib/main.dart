@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'screens/clip_editor_screen.dart';
+import 'screens/home_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -20,7 +20,7 @@ class ClipEditorApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: const ClipEditorScreen(),
+      home: const HomeScreen(),
     );
   }
 }
