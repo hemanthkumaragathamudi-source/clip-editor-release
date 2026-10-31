@@ -602,3 +602,125 @@ def test_analyze_highlights_replaces_all_lower_scoring_overlaps():
     assert len(candidates) == 1
     assert candidates[0]["suggested_title"] == "Candidate C"
     assert candidates[0]["overall_score"] == 10
+
+def test_export_missing_ffmpeg():
+    with mock.patch('shutil.which', return_value=None):
+        response = client.post("/export-clips", json={
+            "video_path": "test.mp4",
+            "clips": []
+        })
+        assert response.status_code == 503
+        assert "FFmpeg is not installed" in response.json()["detail"]
+
+def test_export_missing_video():
+    with mock.patch('shutil.which', return_value="/usr/bin/ffmpeg"):
+        response = client.post("/export-clips", json={
+            "video_path": "/path/to/nonexistent/video.mp4",
+            "clips": []
+        })
+        assert response.status_code == 400
+        assert "File does not exist" in response.json()["detail"]
+
+def test_export_invalid_timestamps():
+    with mock.patch('shutil.which', return_value="/usr/bin/ffmpeg"), \
+         tempfile.NamedTemporaryFile(suffix=".mp4") as temp_file:
+
+        response = client.post("/export-clips", json={
+            "video_path": temp_file.name,
+            "clips": [
+                {"id": "C01", "title": "Test", "start_time": -1.0, "end_time": 5.0}, # Negative start
+                {"id": "C02", "title": "Test", "start_time": 5.0, "end_time": 2.0}  # End < start
+            ]
+        })
+
+        assert response.status_code == 200 # Returns 200 with result failures
+        results = response.json()["results"]
+        assert len(results) == 2
+        for r in results:
+            assert r["success"] is False
+            assert "Invalid timestamps: start and end must be >= 0" in r["error"]
+
+def test_export_non_finite_timestamps():
+    import json
+
+    with mock.patch('shutil.which', return_value="/usr/bin/ffmpeg"), \
+         tempfile.NamedTemporaryFile(suffix=".mp4") as temp_file:
+
+        # TestClient uses json.dumps which by default rejects NaN if allow_nan is False.
+        # But httpx client doesn't use allow_nan=True, it relies on stdlib.
+        # We can bypass this by encoding json ourselves with allow_nan=True and sending as bytes.
+        data = {
+            "video_path": temp_file.name,
+            "clips": [
+                {"id": "C01", "title": "Test NaN", "start_time": float('nan'), "end_time": 5.0},
+                {"id": "C02", "title": "Test Inf", "start_time": 0.0, "end_time": float('inf')},
+                {"id": "C03", "title": "Test -Inf", "start_time": float('-inf'), "end_time": 5.0}
+            ]
+        }
+
+        json_bytes = json.dumps(data, allow_nan=True).encode('utf-8')
+
+        response = client.post("/export-clips", content=json_bytes, headers={"Content-Type": "application/json"})
+
+        # FastAPI/Pydantic itself may reject NaN floats in standard parsing before our code runs
+        # If it rejects them, it's a 422 Unprocessable Entity.
+        # If it accepts them, our manual validation catches it.
+        if response.status_code == 422:
+            assert True
+        else:
+            assert response.status_code == 200
+            results = response.json()["results"]
+            assert len(results) == 3
+            for r in results:
+                assert r["success"] is False
+                assert "must be finite numbers" in r["error"]
+
+def test_export_success():
+    with mock.patch('shutil.which', return_value="/usr/bin/ffmpeg"), \
+         mock.patch('subprocess.run') as mock_run, \
+         tempfile.NamedTemporaryFile(suffix=".mp4") as temp_file:
+
+        response = client.post("/export-clips", json={
+            "video_path": temp_file.name,
+            "clips": [
+                {"id": "C01", "title": "Great Hook!", "start_time": 10.0, "end_time": 20.0}
+            ]
+        })
+
+        assert response.status_code == 200
+        results = response.json()["results"]
+        assert len(results) == 1
+        assert results[0]["success"] is True
+        assert results[0]["id"] == "C01"
+        assert "Great_Hook_C01" in results[0]["filename"]
+        mock_run.assert_called_once()
+
+def test_export_partial_failure():
+    with mock.patch('shutil.which', return_value="/usr/bin/ffmpeg"), \
+         mock.patch('subprocess.run') as mock_run, \
+         tempfile.NamedTemporaryFile(suffix=".mp4") as temp_file:
+
+        import subprocess
+        # First call fails, second succeeds
+        mock_run.side_effect = [
+            subprocess.CalledProcessError(1, "ffmpeg"),
+            mock.DEFAULT # Succeeds normally
+        ]
+
+        response = client.post("/export-clips", json={
+            "video_path": temp_file.name,
+            "clips": [
+                {"id": "C01", "title": "Failing", "start_time": 10.0, "end_time": 20.0},
+                {"id": "C02", "title": "Succeeding", "start_time": 30.0, "end_time": 40.0}
+            ]
+        })
+
+        assert response.status_code == 200
+        results = response.json()["results"]
+        assert len(results) == 2
+
+        assert results[0]["id"] == "C01"
+        assert results[0]["success"] is False
+
+        assert results[1]["id"] == "C02"
+        assert results[1]["success"] is True
