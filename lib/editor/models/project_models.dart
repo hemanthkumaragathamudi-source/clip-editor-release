@@ -128,6 +128,28 @@ class TimelineClip {
     this.effectConfig,
   });
 
+  TimelineClip copyWith({
+    String? id,
+    String? mediaAssetId,
+    double? sourceStartTime,
+    double? sourceDuration,
+    double? timelineStartTime,
+    CaptionSegment? captionConfig,
+    TextOverlay? textConfig,
+    EffectConfig? effectConfig,
+  }) {
+    return TimelineClip(
+      id: id ?? this.id,
+      mediaAssetId: mediaAssetId ?? this.mediaAssetId,
+      sourceStartTime: sourceStartTime ?? this.sourceStartTime,
+      sourceDuration: sourceDuration ?? this.sourceDuration,
+      timelineStartTime: timelineStartTime ?? this.timelineStartTime,
+      captionConfig: captionConfig ?? this.captionConfig,
+      textConfig: textConfig ?? this.textConfig,
+      effectConfig: effectConfig ?? this.effectConfig,
+    );
+  }
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'mediaAssetId': mediaAssetId,
