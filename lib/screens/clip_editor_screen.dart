@@ -38,7 +38,7 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   late final SecureStorageService _secureStorageService;
 
   List<TranscriptItem> _transcripts = [];
-  final List<String> _completedClips = [];
+  final List<ExportedClip> _completedClips = [];
 
   List<HighlightCandidate> _candidates = [];
   final Set<String> _selectedCandidateIds = {};
@@ -317,8 +317,9 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
           if (result['success'] == true) {
             successCount++;
             final filename = result['filename'] as String;
-            if (!_completedClips.contains(filename)) {
-              _completedClips.add(filename);
+            final outputPath = result['output_path'] as String;
+            if (!_completedClips.any((clip) => clip.filename == filename && clip.outputPath == outputPath)) {
+              _completedClips.add(ExportedClip(filename: filename, outputPath: outputPath));
             }
           } else {
             failureCount++;
@@ -362,6 +363,19 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
           _isExporting = false;
         });
       }
+    }
+  }
+
+  void _handleOpenClip(String path) {
+    try {
+      Process.start('explorer.exe', [path]);
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to open clip: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
     }
   }
 
@@ -566,6 +580,7 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
                   CompletedClipsSection(
                     completedClips: _completedClips,
                     onOpenFolder: _handleOpenFolder,
+                    onOpenClip: _handleOpenClip,
                   ),
                 ],
               ),
