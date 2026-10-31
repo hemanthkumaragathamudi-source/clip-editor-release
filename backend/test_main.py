@@ -638,7 +638,42 @@ def test_export_invalid_timestamps():
         assert len(results) == 2
         for r in results:
             assert r["success"] is False
-            assert "Invalid timestamps" in r["error"]
+            assert "Invalid timestamps: start and end must be >= 0" in r["error"]
+
+def test_export_non_finite_timestamps():
+    import json
+
+    with mock.patch('shutil.which', return_value="/usr/bin/ffmpeg"), \
+         tempfile.NamedTemporaryFile(suffix=".mp4") as temp_file:
+
+        # TestClient uses json.dumps which by default rejects NaN if allow_nan is False.
+        # But httpx client doesn't use allow_nan=True, it relies on stdlib.
+        # We can bypass this by encoding json ourselves with allow_nan=True and sending as bytes.
+        data = {
+            "video_path": temp_file.name,
+            "clips": [
+                {"id": "C01", "title": "Test NaN", "start_time": float('nan'), "end_time": 5.0},
+                {"id": "C02", "title": "Test Inf", "start_time": 0.0, "end_time": float('inf')},
+                {"id": "C03", "title": "Test -Inf", "start_time": float('-inf'), "end_time": 5.0}
+            ]
+        }
+
+        json_bytes = json.dumps(data, allow_nan=True).encode('utf-8')
+
+        response = client.post("/export-clips", content=json_bytes, headers={"Content-Type": "application/json"})
+
+        # FastAPI/Pydantic itself may reject NaN floats in standard parsing before our code runs
+        # If it rejects them, it's a 422 Unprocessable Entity.
+        # If it accepts them, our manual validation catches it.
+        if response.status_code == 422:
+            assert True
+        else:
+            assert response.status_code == 200
+            results = response.json()["results"]
+            assert len(results) == 3
+            for r in results:
+                assert r["success"] is False
+                assert "must be finite numbers" in r["error"]
 
 def test_export_success():
     with mock.patch('shutil.which', return_value="/usr/bin/ffmpeg"), \

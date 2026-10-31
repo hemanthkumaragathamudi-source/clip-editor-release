@@ -536,6 +536,16 @@ def export_clips(request: ExportClipRequest):
     results: List[ExportClipResult] = []
 
     for clip in request.clips:
+        if not (math.isfinite(clip.start_time) and math.isfinite(clip.end_time)):
+            results.append(ExportClipResult(
+                id=clip.id,
+                filename="",
+                output_path="",
+                success=False,
+                error="Invalid timestamps: must be finite numbers."
+            ))
+            continue
+
         if clip.start_time < 0 or clip.end_time <= clip.start_time:
             results.append(ExportClipResult(
                 id=clip.id,
@@ -564,17 +574,16 @@ def export_clips(request: ExportClipRequest):
 
         duration = clip.end_time - clip.start_time
 
-        # FFmpeg command for copying streams (fastest, but might not be frame-accurate on all files)
-        # Using -ss before -i is faster, but can be less accurate. For copying, we often need it before or after.
-        # Let's use it after -i for exact cutting when re-encoding, but with -c copy, before -i is common.
-        # Actually -ss {start} -i {video} -t {duration} -c copy is standard.
+        # Use re-encoding to guarantee accurate frame/timestamp-based cutting
         command = [
             "ffmpeg",
-            "-y", # Overwrite if needed (though we avoid it above)
+            "-y",
             "-ss", str(clip.start_time),
             "-i", request.video_path,
             "-t", str(duration),
-            "-c", "copy",
+            "-c:v", "libx264",
+            "-preset", "fast",
+            "-c:a", "aac",
             output_path
         ]
 
