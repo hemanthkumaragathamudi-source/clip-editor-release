@@ -17,6 +17,9 @@ class TimelineClipWidget extends StatelessWidget {
   final VoidCallback? onTrimStartEnd;
   final VoidCallback? onTrimEndBegin;
   final VoidCallback? onTrimEndEnd;
+  final VoidCallback? onSplit;
+  final VoidCallback? onDuplicate;
+  final VoidCallback? onDelete;
 
   const TimelineClipWidget({
     super.key,
@@ -35,7 +38,34 @@ class TimelineClipWidget extends StatelessWidget {
     this.onTrimStartEnd,
     this.onTrimEndBegin,
     this.onTrimEndEnd,
+    this.onSplit,
+    this.onDuplicate,
+    this.onDelete,
   });
+
+  void _showContextMenu(BuildContext context, Offset globalPosition) {
+    onTap(); // Select the clip first
+
+    final RenderBox overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox;
+
+    showMenu(
+      context: context,
+      position: RelativeRect.fromRect(
+        globalPosition & const Size(40, 40),
+        Offset.zero & overlay.size,
+      ),
+      items: [
+        PopupMenuItem(value: 'split', child: const Text('Split at Playhead')),
+        PopupMenuItem(value: 'duplicate', child: const Text('Duplicate')),
+        PopupMenuItem(value: 'delete', child: const Text('Delete')),
+      ],
+    ).then((value) {
+      if (value == 'split') onSplit?.call();
+      if (value == 'duplicate') onDuplicate?.call();
+      if (value == 'delete') onDelete?.call();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -60,11 +90,8 @@ class TimelineClipWidget extends StatelessWidget {
           // Base clip rendering and dragging
           GestureDetector(
             onTap: onTap,
-            onSecondaryTap: () {
-              onTap();
-              // We'd typically show a context menu here, but since the
-              // prompt calls for context menu and we don't have a specific widget for it,
-              // we'll rely on the main toolbar for those functions.
+            onSecondaryTapDown: (details) {
+              _showContextMenu(context, details.globalPosition);
             },
             onHorizontalDragStart: (_) => onDragStart?.call(),
             onHorizontalDragUpdate: (details) {

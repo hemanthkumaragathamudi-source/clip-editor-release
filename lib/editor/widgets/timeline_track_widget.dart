@@ -133,6 +133,9 @@ class TimelineTrackWidget extends StatelessWidget {
                   controller.endClipDrag(track);
                 }
               },
+              onSplit: controller.splitSelectedClipAtPlayhead,
+              onDuplicate: controller.duplicateSelectedClip,
+              onDelete: controller.deleteSelectedClip,
             );
           }).toList(),
         ),

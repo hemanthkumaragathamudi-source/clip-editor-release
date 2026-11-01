@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:clip_editor/editor/controllers/timeline_controller.dart';
 import 'package:clip_editor/editor/models/project_models.dart';
@@ -319,5 +320,68 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(controller.history.canUndo, isFalse);
+  });
+
+  testWidgets('Context menu operations trigger correctly', (
+    WidgetTester tester,
+  ) async {
+    final controller = TimelineController();
+    final project = EditorProject(
+      id: 'p1',
+      name: 'Test',
+      mediaAssets: [],
+      tracks: [
+        TimelineTrack(
+          id: 't-vid',
+          type: 'video',
+          clips: [
+            TimelineClip(
+              id: 'c1',
+              mediaAssetId: 'm1',
+              sourceDuration: 5.0,
+              timelineStartTime: 0.0,
+            ),
+          ],
+        ),
+      ],
+    );
+    controller.setProject(project);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: InteractiveTimeline(controller: controller)),
+      ),
+    );
+
+    // Initial check
+    expect(controller.project!.tracks[0].clips.length, 1);
+
+    final clipFinder = find.byType(TimelineClipWidget);
+
+    // Simulate secondary tap
+    final center = tester.getCenter(clipFinder);
+    final TestGesture gesture = await tester.startGesture(
+      center,
+      pointer: 1,
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    // The menu should now be visible
+    expect(find.text('Split at Playhead'), findsOneWidget);
+    expect(find.text('Duplicate'), findsOneWidget);
+    expect(find.text('Delete'), findsOneWidget);
+
+    // Test Duplicate via context menu
+    await tester.tap(find.text('Duplicate'));
+    await tester.pumpAndSettle();
+
+    expect(controller.project!.tracks[0].clips.length, 2);
+
+    // The context menu should have closed
+    expect(find.text('Duplicate'), findsNothing);
   });
 }

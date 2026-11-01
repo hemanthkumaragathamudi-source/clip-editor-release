@@ -124,16 +124,26 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
 
       widget.mediaPlayerService.open(path);
 
-      // Wait a moment for duration to become available, or just mock it for now since
-      // media_kit duration stream might take time.
-      // (Using 10.0 mock still, as per prior code, but can be updated via stream later)
+      // Wait for duration to become available from the media player.
+      // We'll timeout after a reasonable period to avoid hanging if the file is bad.
+      double actualDuration = 10.0; // Fallback
+      try {
+        final duration = await widget.mediaPlayerService.durationStream
+            .firstWhere((d) => d > Duration.zero)
+            .timeout(const Duration(seconds: 3));
+
+        actualDuration = duration.inMilliseconds / 1000.0;
+      } catch (e) {
+        debugPrint('Failed to get actual duration, using fallback. Error: $e');
+      }
+
       final mediaId = const Uuid().v4();
       final newAsset = MediaAsset(
         id: mediaId,
         path: path,
         type: 'video',
-        durationSeconds: 10.0,
-      ); // Mock duration for now
+        durationSeconds: actualDuration,
+      );
 
       setState(() {
         _currentProject?.mediaAssets.add(newAsset);
@@ -146,7 +156,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
           final clip = TimelineClip(
             id: const Uuid().v4(),
             mediaAssetId: mediaId,
-            sourceDuration: 10.0,
+            sourceDuration: actualDuration,
             timelineStartTime: 0.0,
           );
           _timelineController.executeCommand(

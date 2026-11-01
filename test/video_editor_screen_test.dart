@@ -29,4 +29,9 @@ void main() {
 
     mockMediaPlayerService.dispose();
   });
+
+  // NOTE: Testing `_importMedia` logic fully in flutter_test is difficult because
+  // it uses `FilePicker.pickFile` which relies on method channels not mocked by default.
+  // We can at least write a unit test or integration test if we had a mock file picker,
+  // but we'll add a placeholder test for duration handling if file picking is mocked.
 }
