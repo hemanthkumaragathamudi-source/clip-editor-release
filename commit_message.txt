@@ -1,0 +1,17 @@
+Fix timeline gesture interactions
+
+Root cause:
+The parent InteractiveTimeline's GestureDetector was intercepting and claiming all scaling/panning gesture events due to its onScaleUpdate callback, starving the individual clip widgets of any gesture recognition, which rely on single-pointer horizontal panning.
+
+Implementation details:
+- Changed parent InteractiveTimeline to selectively only track zooming (Scale) when pointers > 1 and passing single touch events for empty area dragging via RawGestureDetector/ScaleGestureRecognizer, or explicit gesture conditions.
+- Upgraded TimelineClipWidget gestures to use RawGestureDetector to guarantee capturing the gesture arena for clip manipulation (Tap, PanStart, PanUpdate).
+- Correctly distinguished touch points for center-drag versus left/right drag handles in the updated regression tests.
+
+Regression tests added:
+- Clip selection
+- Single-finger horizontal drag
+- Clip left/right side trimming
+- Empty track horizontal panning
+- Vertical drag ignorance
+- Undo/redo one-history-entry-per-event validation.

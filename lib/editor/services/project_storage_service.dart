@@ -29,7 +29,7 @@ class ProjectStorageService {
     for (var asset in project.mediaAssets) {
       final mediaFile = File(asset.path);
       if (!await mediaFile.exists()) {
-         asset.isMissing = true;
+        asset.isMissing = true;
       }
     }
 

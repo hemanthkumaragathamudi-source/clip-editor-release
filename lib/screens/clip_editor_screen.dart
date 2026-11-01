@@ -293,12 +293,14 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
 
     final clipsToExport = _candidates
         .where((c) => _selectedCandidateIds.contains(c.clipId))
-        .map((c) => {
-              'id': c.clipId,
-              'title': c.suggestedTitle,
-              'start_time': c.startTime,
-              'end_time': c.endTime,
-            })
+        .map(
+          (c) => {
+            'id': c.clipId,
+            'title': c.suggestedTitle,
+            'start_time': c.startTime,
+            'end_time': c.endTime,
+          },
+        )
         .toList();
 
     try {
@@ -318,8 +320,13 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
             successCount++;
             final filename = result['filename'] as String;
             final outputPath = result['output_path'] as String;
-            if (!_completedClips.any((clip) => clip.filename == filename && clip.outputPath == outputPath)) {
-              _completedClips.add(ExportedClip(filename: filename, outputPath: outputPath));
+            if (!_completedClips.any(
+              (clip) =>
+                  clip.filename == filename && clip.outputPath == outputPath,
+            )) {
+              _completedClips.add(
+                ExportedClip(filename: filename, outputPath: outputPath),
+              );
             }
           } else {
             failureCount++;
@@ -329,12 +336,16 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
 
       if (successCount > 0 && failureCount == 0) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Successfully exported $successCount clip(s).')),
+          SnackBar(
+            content: Text('Successfully exported $successCount clip(s).'),
+          ),
         );
       } else if (successCount > 0 && failureCount > 0) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Exported $successCount clip(s), but $failureCount failed.'),
+            content: Text(
+              'Exported $successCount clip(s), but $failureCount failed.',
+            ),
             backgroundColor: Colors.orange,
           ),
         );
@@ -346,7 +357,6 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
           ),
         );
       }
-
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -385,7 +395,8 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
     // In this milestone, the backend creates a 'ClipEditorExports' folder
     // next to the selected video file.
     try {
-      final String dir = '${_selectedVideoFilename!.substring(0, _selectedVideoFilename!.lastIndexOf(RegExp(r'[\\/]')))}\\ClipEditorExports';
+      final String dir =
+          '${_selectedVideoFilename!.substring(0, _selectedVideoFilename!.lastIndexOf(RegExp(r'[\\/]')))}\\ClipEditorExports';
       Process.start('explorer.exe', [dir]);
     } catch (e) {
       ScaffoldMessenger.of(context).showSnackBar(

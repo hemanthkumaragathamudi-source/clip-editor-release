@@ -158,10 +158,7 @@ class BackendService {
 
     final uri = Uri.parse('http://127.0.0.1:$_port/export-clips');
 
-    final bodyData = {
-      'video_path': videoPath,
-      'clips': clips,
-    };
+    final bodyData = {'video_path': videoPath, 'clips': clips};
 
     final response = await http.post(
       uri,

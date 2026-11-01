@@ -50,7 +50,11 @@ void main() {
         name: 'Test Project',
         mediaAssets: [
           MediaAsset(id: 'a1', path: existingFile.path, type: 'video'),
-          MediaAsset(id: 'a2', path: p.join(tempDir.path, 'missing.mp4'), type: 'video'),
+          MediaAsset(
+            id: 'a2',
+            path: p.join(tempDir.path, 'missing.mp4'),
+            type: 'video',
+          ),
         ],
         tracks: [],
       );

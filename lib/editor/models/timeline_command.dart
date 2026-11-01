@@ -54,9 +54,7 @@ class SplitClipCommand extends TimelineCommand {
 
     final newId = const Uuid().v4();
 
-    _leftClip = originalClip.copyWith(
-      sourceDuration: newLeftDuration,
-    );
+    _leftClip = originalClip.copyWith(sourceDuration: newLeftDuration);
 
     _rightClip = originalClip.copyWith(
       id: newId,
@@ -100,9 +98,7 @@ class MoveClipCommand extends TimelineCommand {
     required this.originalClip,
     required this.newTimelineStartTime,
   }) {
-    _newClip = originalClip.copyWith(
-      timelineStartTime: newTimelineStartTime,
-    );
+    _newClip = originalClip.copyWith(timelineStartTime: newTimelineStartTime);
   }
 
   @override
@@ -126,10 +122,7 @@ class AddClipCommand extends TimelineCommand {
   final TimelineTrack track;
   final TimelineClip clip;
 
-  AddClipCommand({
-    required this.track,
-    required this.clip,
-  });
+  AddClipCommand({required this.track, required this.clip});
 
   @override
   void execute() {

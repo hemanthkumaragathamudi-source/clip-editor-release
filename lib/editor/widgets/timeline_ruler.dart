@@ -63,7 +63,8 @@ class RulerPainter extends CustomPainter {
 
     final double pixelsPerInterval = intervalSeconds * effectivePixelsPerSecond;
     final int startInterval = (scrollOffset / pixelsPerInterval).floor();
-    final int endInterval = ((scrollOffset + size.width) / pixelsPerInterval).ceil();
+    final int endInterval = ((scrollOffset + size.width) / pixelsPerInterval)
+        .ceil();
 
     for (int i = startInterval; i <= endInterval; i++) {
       final double time = i * intervalSeconds;
@@ -79,10 +80,7 @@ class RulerPainter extends CustomPainter {
       );
 
       // Draw timestamp
-      final textSpan = TextSpan(
-        text: _formatTime(time),
-        style: textStyle,
-      );
+      final textSpan = TextSpan(text: _formatTime(time), style: textStyle);
       final textPainter = TextPainter(
         text: textSpan,
         textDirection: TextDirection.ltr,

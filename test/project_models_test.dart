@@ -8,7 +8,12 @@ void main() {
         id: 'proj-123',
         name: 'My Project',
         mediaAssets: [
-          MediaAsset(id: 'media-1', path: '/path/video.mp4', type: 'video', durationSeconds: 60.0),
+          MediaAsset(
+            id: 'media-1',
+            path: '/path/video.mp4',
+            type: 'video',
+            durationSeconds: 60.0,
+          ),
         ],
         tracks: [
           TimelineTrack(
@@ -21,11 +26,16 @@ void main() {
                 sourceStartTime: 0.0,
                 sourceDuration: 10.0,
                 timelineStartTime: 5.0,
-              )
+              ),
             ],
-          )
+          ),
         ],
-        exportSettings: ExportSettings(format: 'mkv', resolutionWidth: 1280, resolutionHeight: 720, fps: 24),
+        exportSettings: ExportSettings(
+          format: 'mkv',
+          resolutionWidth: 1280,
+          resolutionHeight: 720,
+          fps: 24,
+        ),
       );
 
       final jsonMap = project.toJson();
@@ -53,24 +63,35 @@ void main() {
       expect(newProject.exportSettings?.fps, 24);
     });
 
-    test('CaptionSegment and TextOverlay and EffectConfig serialize properly', () {
-       final clip = TimelineClip(
-        id: 'clip-2',
-        mediaAssetId: 'media-2',
-        sourceDuration: 5.0,
-        timelineStartTime: 0.0,
-        captionConfig: CaptionSegment(text: 'Hello', startOffset: 0.0, duration: 2.0),
-        textConfig: TextOverlay(text: 'Title', fontSize: 40.0, colorHex: '#000000'),
-        effectConfig: EffectConfig(type: 'blur', parameters: {'radius': 10}),
-      );
+    test(
+      'CaptionSegment and TextOverlay and EffectConfig serialize properly',
+      () {
+        final clip = TimelineClip(
+          id: 'clip-2',
+          mediaAssetId: 'media-2',
+          sourceDuration: 5.0,
+          timelineStartTime: 0.0,
+          captionConfig: CaptionSegment(
+            text: 'Hello',
+            startOffset: 0.0,
+            duration: 2.0,
+          ),
+          textConfig: TextOverlay(
+            text: 'Title',
+            fontSize: 40.0,
+            colorHex: '#000000',
+          ),
+          effectConfig: EffectConfig(type: 'blur', parameters: {'radius': 10}),
+        );
 
-      final jsonMap = clip.toJson();
-      final newClip = TimelineClip.fromJson(jsonMap);
+        final jsonMap = clip.toJson();
+        final newClip = TimelineClip.fromJson(jsonMap);
 
-      expect(newClip.captionConfig?.text, 'Hello');
-      expect(newClip.textConfig?.colorHex, '#000000');
-      expect(newClip.effectConfig?.type, 'blur');
-      expect(newClip.effectConfig?.parameters['radius'], 10);
-    });
+        expect(newClip.captionConfig?.text, 'Hello');
+        expect(newClip.textConfig?.colorHex, '#000000');
+        expect(newClip.effectConfig?.type, 'blur');
+        expect(newClip.effectConfig?.parameters['radius'], 10);
+      },
+    );
   });
 }
