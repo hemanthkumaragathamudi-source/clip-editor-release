@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/project_models.dart';
 import '../controllers/timeline_controller.dart';
-import '../models/timeline_command.dart';
 import 'timeline_clip_widget.dart';
 
 class TimelineTrackWidget extends StatelessWidget {
@@ -26,9 +25,14 @@ class TimelineTrackWidget extends StatelessWidget {
         clipBehavior: Clip.none,
         children: track.clips.map((clip) {
           final isSelected = controller.selectedClipId == clip.id;
+          final displayClip =
+              (controller.dragCurrentClip != null &&
+                  controller.dragCurrentClip!.id == clip.id)
+              ? controller.dragCurrentClip!
+              : clip;
 
           return TimelineClipWidget(
-            clip: clip,
+            clip: displayClip,
             pixelsPerSecond: pixelsPerSecond,
             zoomLevel: controller.zoomLevel,
             scrollOffset: controller.scrollOffset,
@@ -36,55 +40,78 @@ class TimelineTrackWidget extends StatelessWidget {
             onTap: () {
               controller.selectClip(clip.id);
             },
-            onDragMove: (deltaSeconds) {
+            onDragStart: () {
               if (isSelected) {
-                final newStart = (clip.timelineStartTime + deltaSeconds).clamp(0.0, double.infinity);
-                final command = MoveClipCommand(
-                  track: track,
-                  originalClip: clip,
-                  newTimelineStartTime: newStart,
+                controller.startClipDrag(clip);
+              }
+            },
+            onDragMove: (deltaSeconds) {
+              if (isSelected && controller.dragCurrentClip != null) {
+                final current = controller.dragCurrentClip!;
+                // Delta here is the delta from the *last* update,
+                // so we add it to the *current* dragging state, not the original clip.
+                final newStart = (current.timelineStartTime + deltaSeconds)
+                    .clamp(0.0, double.infinity);
+                controller.updateClipDrag(
+                  current.copyWith(timelineStartTime: newStart),
                 );
-                controller.executeCommand(command);
+              }
+            },
+            onDragEnd: () {
+              if (isSelected) {
+                controller.endClipDrag(track);
+              }
+            },
+            onTrimStartBegin: () {
+              if (isSelected) {
+                controller.startClipDrag(clip);
               }
             },
             onTrimStart: (deltaSeconds) {
-               if (isSelected) {
-                 final newStart = clip.timelineStartTime + deltaSeconds;
-                 final newSourceStart = clip.sourceStartTime + deltaSeconds;
-                 final newDuration = clip.sourceDuration - deltaSeconds;
+              if (isSelected && controller.dragCurrentClip != null) {
+                final current = controller.dragCurrentClip!;
+                final newStart = current.timelineStartTime + deltaSeconds;
+                final newSourceStart = current.sourceStartTime + deltaSeconds;
+                final newDuration = current.sourceDuration - deltaSeconds;
 
-                 // Basic validation
-                 if (newStart >= 0 && newDuration > 0.1) {
-                    final newClip = clip.copyWith(
+                // Basic validation
+                if (newStart >= 0 && newDuration > 0.1) {
+                  controller.updateClipDrag(
+                    current.copyWith(
                       timelineStartTime: newStart,
                       sourceStartTime: newSourceStart,
                       sourceDuration: newDuration,
-                    );
-                    final command = TrimClipCommand(
-                      track: track,
-                      originalClip: clip,
-                      newClip: newClip,
-                    );
-                    controller.executeCommand(command);
-                 }
-               }
+                    ),
+                  );
+                }
+              }
+            },
+            onTrimStartEnd: () {
+              if (isSelected) {
+                controller.endClipDrag(track);
+              }
+            },
+            onTrimEndBegin: () {
+              if (isSelected) {
+                controller.startClipDrag(clip);
+              }
             },
             onTrimEnd: (deltaSeconds) {
-              if (isSelected) {
-                 final newDuration = clip.sourceDuration + deltaSeconds;
+              if (isSelected && controller.dragCurrentClip != null) {
+                final current = controller.dragCurrentClip!;
+                final newDuration = current.sourceDuration + deltaSeconds;
 
-                 // Basic validation
-                 if (newDuration > 0.1) {
-                    final newClip = clip.copyWith(
-                      sourceDuration: newDuration,
-                    );
-                    final command = TrimClipCommand(
-                      track: track,
-                      originalClip: clip,
-                      newClip: newClip,
-                    );
-                    controller.executeCommand(command);
-                 }
+                // Basic validation
+                if (newDuration > 0.1) {
+                  controller.updateClipDrag(
+                    current.copyWith(sourceDuration: newDuration),
+                  );
+                }
+              }
+            },
+            onTrimEndEnd: () {
+              if (isSelected) {
+                controller.endClipDrag(track);
               }
             },
           );

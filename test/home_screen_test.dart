@@ -4,12 +4,14 @@ import 'package:clip_editor/screens/home_screen.dart';
 import 'package:clip_editor/services/mock_media_player_service.dart';
 
 void main() {
-  testWidgets('HomeScreen navigation switches workspaces', (WidgetTester tester) async {
+  testWidgets('HomeScreen navigation switches workspaces', (
+    WidgetTester tester,
+  ) async {
     final mockMediaPlayer = MockMediaPlayerService();
 
-    await tester.pumpWidget(MaterialApp(
-      home: HomeScreen(mediaPlayerService: mockMediaPlayer),
-    ));
+    await tester.pumpWidget(
+      MaterialApp(home: HomeScreen(mediaPlayerService: mockMediaPlayer)),
+    );
 
     // Initial state: AI Clip Studio should be visible (ClipEditorScreen content)
     expect(find.text('AI Clip Studio'), findsOneWidget);

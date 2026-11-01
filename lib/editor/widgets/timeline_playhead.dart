@@ -19,7 +19,8 @@ class TimelinePlayhead extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final double effectivePixels = pixelsPerSecond * zoomLevel;
-    final double leftPosition = (positionInSeconds * effectivePixels) - scrollOffset;
+    final double leftPosition =
+        (positionInSeconds * effectivePixels) - scrollOffset;
 
     return Positioned(
       left: leftPosition - 7, // Center the 14px handle
@@ -35,10 +36,7 @@ class TimelinePlayhead extends StatelessWidget {
           alignment: Alignment.topCenter,
           children: [
             // The vertical line
-            Container(
-              width: 2,
-              color: Colors.red,
-            ),
+            Container(width: 2, color: Colors.red),
             // The top handle
             Container(
               width: 14,

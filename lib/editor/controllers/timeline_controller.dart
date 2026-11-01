@@ -77,23 +77,29 @@ class TimelineController extends ChangeNotifier {
 
   void endClipDrag(TimelineTrack track) {
     if (_dragInitialClip != null && _dragCurrentClip != null) {
-       // Check if there was an actual change
-       if (_dragInitialClip!.timelineStartTime != _dragCurrentClip!.timelineStartTime) {
-           final command = MoveClipCommand(
-             track: track,
-             originalClip: _dragInitialClip!,
-             newTimelineStartTime: _dragCurrentClip!.timelineStartTime,
-           );
-           history.execute(command); // Use history directly to avoid double notify
-       } else if (_dragInitialClip!.sourceStartTime != _dragCurrentClip!.sourceStartTime ||
-                  _dragInitialClip!.sourceDuration != _dragCurrentClip!.sourceDuration) {
-           final command = TrimClipCommand(
-             track: track,
-             originalClip: _dragInitialClip!,
-             newClip: _dragCurrentClip!,
-           );
-           history.execute(command);
-       }
+      bool timelineChanged =
+          _dragInitialClip!.timelineStartTime !=
+          _dragCurrentClip!.timelineStartTime;
+      bool sourceChanged =
+          _dragInitialClip!.sourceStartTime !=
+              _dragCurrentClip!.sourceStartTime ||
+          _dragInitialClip!.sourceDuration != _dragCurrentClip!.sourceDuration;
+
+      if (sourceChanged) {
+        final command = TrimClipCommand(
+          track: track,
+          originalClip: _dragInitialClip!,
+          newClip: _dragCurrentClip!,
+        );
+        history.execute(command);
+      } else if (timelineChanged) {
+        final command = MoveClipCommand(
+          track: track,
+          originalClip: _dragInitialClip!,
+          newTimelineStartTime: _dragCurrentClip!.timelineStartTime,
+        );
+        history.execute(command);
+      }
     }
     _dragInitialClip = null;
     _dragCurrentClip = null;
@@ -127,7 +133,7 @@ class TimelineController extends ChangeNotifier {
   }
 
   TimelineTrack? getTrackForSelectedClip() {
-     if (_project == null || _selectedClipId == null) return null;
+    if (_project == null || _selectedClipId == null) return null;
     for (var track in _project!.tracks) {
       for (var clip in track.clips) {
         if (clip.id == _selectedClipId) {

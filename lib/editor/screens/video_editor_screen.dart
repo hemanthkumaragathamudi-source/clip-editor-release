@@ -64,8 +64,8 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
 
       // Ensure playhead is within clip bounds
       if (playhead > selectedClip.timelineStartTime &&
-          playhead < (selectedClip.timelineStartTime + selectedClip.sourceDuration)) {
-
+          playhead <
+              (selectedClip.timelineStartTime + selectedClip.sourceDuration)) {
         final command = SplitClipCommand(
           track: track,
           originalClip: selectedClip,
@@ -77,28 +77,35 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   }
 
   Future<void> _importMedia() async {
-    final result = await FilePicker.pickFile(
-      type: FileType.video,
-    );
+    final result = await FilePicker.pickFile(type: FileType.video);
     if (result != null && result.path != null) {
       final path = result.path!;
 
       final mediaId = const Uuid().v4();
-      final newAsset = MediaAsset(id: mediaId, path: path, type: 'video', durationSeconds: 10.0); // Mock duration for now
+      final newAsset = MediaAsset(
+        id: mediaId,
+        path: path,
+        type: 'video',
+        durationSeconds: 10.0,
+      ); // Mock duration for now
 
       setState(() {
         _currentProject?.mediaAssets.add(newAsset);
 
         // Auto-add to video track for testing if it's empty
-        final videoTrack = _currentProject?.tracks.firstWhere((t) => t.type == 'video');
+        final videoTrack = _currentProject?.tracks.firstWhere(
+          (t) => t.type == 'video',
+        );
         if (videoTrack != null) {
-           final clip = TimelineClip(
-             id: const Uuid().v4(),
-             mediaAssetId: mediaId,
-             sourceDuration: 10.0,
-             timelineStartTime: 0.0,
-           );
-           _timelineController.executeCommand(AddClipCommand(track: videoTrack, clip: clip));
+          final clip = TimelineClip(
+            id: const Uuid().v4(),
+            mediaAssetId: mediaId,
+            sourceDuration: 10.0,
+            timelineStartTime: 0.0,
+          );
+          _timelineController.executeCommand(
+            AddClipCommand(track: videoTrack, clip: clip),
+          );
         }
       });
 
@@ -110,9 +117,12 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   Widget build(BuildContext context) {
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () => _timelineController.undo(),
-        const SingleActivator(LogicalKeyboardKey.keyY, control: true): () => _timelineController.redo(),
-        const SingleActivator(LogicalKeyboardKey.keyS): () => _splitSelectedClip(),
+        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
+            _timelineController.undo(),
+        const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
+            _timelineController.redo(),
+        const SingleActivator(LogicalKeyboardKey.keyS): () =>
+            _splitSelectedClip(),
       },
       child: Focus(
         autofocus: true,
@@ -131,7 +141,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                 onPressed: () {
                   // Future: Save project flow
                 },
-              )
+              ),
             ],
           ),
           body: Column(
@@ -161,9 +171,16 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                       flex: 3,
                       child: Container(
                         color: Colors.black87,
-                        child: _currentProject != null && _currentProject!.mediaAssets.isNotEmpty
-                          ? widget.mediaPlayerService.buildVideoWidget()
-                          : const Center(child: Text('No media selected', style: TextStyle(color: Colors.white))),
+                        child:
+                            _currentProject != null &&
+                                _currentProject!.mediaAssets.isNotEmpty
+                            ? widget.mediaPlayerService.buildVideoWidget()
+                            : const Center(
+                                child: Text(
+                                  'No media selected',
+                                  style: TextStyle(color: Colors.white),
+                                ),
+                              ),
                       ),
                     ),
                     Expanded(

@@ -16,29 +16,33 @@ class EditorProject {
   });
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'name': name,
-        'formatVersion': formatVersion,
-        'mediaAssets': mediaAssets.map((e) => e.toJson()).toList(),
-        'tracks': tracks.map((e) => e.toJson()).toList(),
-        'exportSettings': exportSettings?.toJson(),
-      };
+    'id': id,
+    'name': name,
+    'formatVersion': formatVersion,
+    'mediaAssets': mediaAssets.map((e) => e.toJson()).toList(),
+    'tracks': tracks.map((e) => e.toJson()).toList(),
+    'exportSettings': exportSettings?.toJson(),
+  };
 
   factory EditorProject.fromJson(Map<String, dynamic> json) {
     return EditorProject(
       id: json['id'] as String,
       name: json['name'] as String,
       formatVersion: json['formatVersion'] as int? ?? 1,
-      mediaAssets: (json['mediaAssets'] as List<dynamic>?)
+      mediaAssets:
+          (json['mediaAssets'] as List<dynamic>?)
               ?.map((e) => MediaAsset.fromJson(e as Map<String, dynamic>))
               .toList() ??
           [],
-      tracks: (json['tracks'] as List<dynamic>?)
+      tracks:
+          (json['tracks'] as List<dynamic>?)
               ?.map((e) => TimelineTrack.fromJson(e as Map<String, dynamic>))
               .toList() ??
           [],
       exportSettings: json['exportSettings'] != null
-          ? ExportSettings.fromJson(json['exportSettings'] as Map<String, dynamic>)
+          ? ExportSettings.fromJson(
+              json['exportSettings'] as Map<String, dynamic>,
+            )
           : null,
     );
   }
@@ -60,11 +64,11 @@ class MediaAsset {
   });
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'path': path,
-        'type': type,
-        'durationSeconds': durationSeconds,
-      };
+    'id': id,
+    'path': path,
+    'type': type,
+    'durationSeconds': durationSeconds,
+  };
 
   factory MediaAsset.fromJson(Map<String, dynamic> json) {
     return MediaAsset(
@@ -81,23 +85,20 @@ class TimelineTrack {
   final String type; // 'video', 'audio', 'caption', 'text'
   final List<TimelineClip> clips;
 
-  TimelineTrack({
-    required this.id,
-    required this.type,
-    required this.clips,
-  });
+  TimelineTrack({required this.id, required this.type, required this.clips});
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'type': type,
-        'clips': clips.map((e) => e.toJson()).toList(),
-      };
+    'id': id,
+    'type': type,
+    'clips': clips.map((e) => e.toJson()).toList(),
+  };
 
   factory TimelineTrack.fromJson(Map<String, dynamic> json) {
     return TimelineTrack(
       id: json['id'] as String,
       type: json['type'] as String,
-      clips: (json['clips'] as List<dynamic>?)
+      clips:
+          (json['clips'] as List<dynamic>?)
               ?.map((e) => TimelineClip.fromJson(e as Map<String, dynamic>))
               .toList() ??
           [],
@@ -151,15 +152,15 @@ class TimelineClip {
   }
 
   Map<String, dynamic> toJson() => {
-        'id': id,
-        'mediaAssetId': mediaAssetId,
-        'sourceStartTime': sourceStartTime,
-        'sourceDuration': sourceDuration,
-        'timelineStartTime': timelineStartTime,
-        'captionConfig': captionConfig?.toJson(),
-        'textConfig': textConfig?.toJson(),
-        'effectConfig': effectConfig?.toJson(),
-      };
+    'id': id,
+    'mediaAssetId': mediaAssetId,
+    'sourceStartTime': sourceStartTime,
+    'sourceDuration': sourceDuration,
+    'timelineStartTime': timelineStartTime,
+    'captionConfig': captionConfig?.toJson(),
+    'textConfig': textConfig?.toJson(),
+    'effectConfig': effectConfig?.toJson(),
+  };
 
   factory TimelineClip.fromJson(Map<String, dynamic> json) {
     return TimelineClip(
@@ -169,7 +170,9 @@ class TimelineClip {
       sourceDuration: (json['sourceDuration'] as num?)?.toDouble() ?? 0.0,
       timelineStartTime: (json['timelineStartTime'] as num?)?.toDouble() ?? 0.0,
       captionConfig: json['captionConfig'] != null
-          ? CaptionSegment.fromJson(json['captionConfig'] as Map<String, dynamic>)
+          ? CaptionSegment.fromJson(
+              json['captionConfig'] as Map<String, dynamic>,
+            )
           : null,
       textConfig: json['textConfig'] != null
           ? TextOverlay.fromJson(json['textConfig'] as Map<String, dynamic>)
@@ -193,10 +196,10 @@ class CaptionSegment {
   });
 
   Map<String, dynamic> toJson() => {
-        'text': text,
-        'startOffset': startOffset,
-        'duration': duration,
-      };
+    'text': text,
+    'startOffset': startOffset,
+    'duration': duration,
+  };
 
   factory CaptionSegment.fromJson(Map<String, dynamic> json) {
     return CaptionSegment(
@@ -225,13 +228,13 @@ class TextOverlay {
   });
 
   Map<String, dynamic> toJson() => {
-        'text': text,
-        'fontFamily': fontFamily,
-        'fontSize': fontSize,
-        'colorHex': colorHex,
-        'xPos': xPos,
-        'yPos': yPos,
-      };
+    'text': text,
+    'fontFamily': fontFamily,
+    'fontSize': fontSize,
+    'colorHex': colorHex,
+    'xPos': xPos,
+    'yPos': yPos,
+  };
 
   factory TextOverlay.fromJson(Map<String, dynamic> json) {
     return TextOverlay(
@@ -249,15 +252,9 @@ class EffectConfig {
   final String type; // e.g., 'blur', 'grayscale'
   final Map<String, dynamic> parameters;
 
-  EffectConfig({
-    required this.type,
-    this.parameters = const {},
-  });
+  EffectConfig({required this.type, this.parameters = const {}});
 
-  Map<String, dynamic> toJson() => {
-        'type': type,
-        'parameters': parameters,
-      };
+  Map<String, dynamic> toJson() => {'type': type, 'parameters': parameters};
 
   factory EffectConfig.fromJson(Map<String, dynamic> json) {
     return EffectConfig(
@@ -281,11 +278,11 @@ class ExportSettings {
   });
 
   Map<String, dynamic> toJson() => {
-        'format': format,
-        'resolutionWidth': resolutionWidth,
-        'resolutionHeight': resolutionHeight,
-        'fps': fps,
-      };
+    'format': format,
+    'resolutionWidth': resolutionWidth,
+    'resolutionHeight': resolutionHeight,
+    'fps': fps,
+  };
 
   factory ExportSettings.fromJson(Map<String, dynamic> json) {
     return ExportSettings(

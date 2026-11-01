@@ -25,7 +25,7 @@ void main() {
                 timelineStartTime: 0.0,
               ),
             ],
-          )
+          ),
         ],
       );
       controller.setProject(mockProject);

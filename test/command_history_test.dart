@@ -21,8 +21,15 @@ void main() {
     });
 
     test('TrimClipCommand undo/redo', () {
-      final newClip = clip.copyWith(sourceDuration: 5.0, timelineStartTime: 2.0);
-      final cmd = TrimClipCommand(track: track, originalClip: clip, newClip: newClip);
+      final newClip = clip.copyWith(
+        sourceDuration: 5.0,
+        timelineStartTime: 2.0,
+      );
+      final cmd = TrimClipCommand(
+        track: track,
+        originalClip: clip,
+        newClip: newClip,
+      );
 
       history.execute(cmd);
       expect(track.clips[0].sourceDuration, 5.0);

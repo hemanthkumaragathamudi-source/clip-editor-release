@@ -7,9 +7,11 @@ void main() {
   testWidgets('VideoEditorScreen initial render', (WidgetTester tester) async {
     final mockMediaPlayerService = MockMediaPlayerService();
 
-    await tester.pumpWidget(MaterialApp(
-      home: VideoEditorScreen(mediaPlayerService: mockMediaPlayerService),
-    ));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VideoEditorScreen(mediaPlayerService: mockMediaPlayerService),
+      ),
+    );
 
     expect(find.text('New Project'), findsOneWidget);
     expect(find.text('Import Media'), findsOneWidget);
