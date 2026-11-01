@@ -14,4 +14,16 @@ void main() {
 
     expect(find.text('Mock Video Player'), findsOneWidget);
   });
+
+  test('MockMediaPlayerService implements new playback methods', () {
+    final service = MockMediaPlayerService();
+    // They are no-ops but should not throw
+    service.play();
+    service.pause();
+    service.seek(Duration.zero);
+
+    expect(service.positionStream, isNotNull);
+    expect(service.durationStream, isNotNull);
+    expect(service.isPlayingStream, isNotNull);
+  });
 }

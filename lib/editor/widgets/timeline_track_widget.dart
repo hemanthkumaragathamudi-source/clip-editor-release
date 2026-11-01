@@ -17,105 +17,125 @@ class TimelineTrackWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 60,
-      margin: const EdgeInsets.symmetric(vertical: 2.0),
-      color: Colors.grey[800],
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: track.clips.map((clip) {
-          final isSelected = controller.selectedClipId == clip.id;
-          final displayClip =
-              (controller.dragCurrentClip != null &&
-                  controller.dragCurrentClip!.id == clip.id)
-              ? controller.dragCurrentClip!
-              : clip;
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: () {
+        controller.clearSelection();
+      },
+      child: Container(
+        height: 60,
+        margin: const EdgeInsets.symmetric(vertical: 2.0),
+        color: Colors.grey[800],
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: track.clips.map((clip) {
+            final isSelected = controller.selectedClipId == clip.id;
+            final displayClip =
+                (controller.dragCurrentClip != null &&
+                    controller.dragCurrentClip!.id == clip.id)
+                ? controller.dragCurrentClip!
+                : clip;
 
-          return TimelineClipWidget(
-            clip: displayClip,
-            pixelsPerSecond: pixelsPerSecond,
-            zoomLevel: controller.zoomLevel,
-            scrollOffset: controller.scrollOffset,
-            isSelected: isSelected,
-            onTap: () {
-              controller.selectClip(clip.id);
-            },
-            onDragStart: () {
-              if (isSelected) {
-                controller.startClipDrag(clip);
-              }
-            },
-            onDragMove: (deltaSeconds) {
-              if (isSelected && controller.dragCurrentClip != null) {
-                final current = controller.dragCurrentClip!;
-                // Delta here is the delta from the *last* update,
-                // so we add it to the *current* dragging state, not the original clip.
-                final newStart = (current.timelineStartTime + deltaSeconds)
-                    .clamp(0.0, double.infinity);
-                controller.updateClipDrag(
-                  current.copyWith(timelineStartTime: newStart),
-                );
-              }
-            },
-            onDragEnd: () {
-              if (isSelected) {
-                controller.endClipDrag(track);
-              }
-            },
-            onTrimStartBegin: () {
-              if (isSelected) {
-                controller.startClipDrag(clip);
-              }
-            },
-            onTrimStart: (deltaSeconds) {
-              if (isSelected && controller.dragCurrentClip != null) {
-                final current = controller.dragCurrentClip!;
-                final newStart = current.timelineStartTime + deltaSeconds;
-                final newSourceStart = current.sourceStartTime + deltaSeconds;
-                final newDuration = current.sourceDuration - deltaSeconds;
+            return TimelineClipWidget(
+              clip: displayClip,
+              pixelsPerSecond: pixelsPerSecond,
+              zoomLevel: controller.zoomLevel,
+              scrollOffset: controller.scrollOffset,
+              isSelected: isSelected,
+              onTap: () {
+                controller.selectClip(clip.id);
+              },
+              onDragStart: () {
+                if (isSelected) {
+                  controller.startClipDrag(clip);
+                }
+              },
+              onDragMove: (deltaSeconds) {
+                if (isSelected && controller.dragCurrentClip != null) {
+                  final current = controller.dragCurrentClip!;
+                  // Delta here is the delta from the *last* update,
+                  // so we add it to the *current* dragging state, not the original clip.
+                  double newStart = (current.timelineStartTime + deltaSeconds)
+                      .clamp(0.0, double.infinity);
 
-                // Basic validation
-                if (newStart >= 0 && newDuration > 0.1) {
+                  newStart = controller.snapToPlayheadOrClips(newStart);
+
                   controller.updateClipDrag(
-                    current.copyWith(
-                      timelineStartTime: newStart,
-                      sourceStartTime: newSourceStart,
-                      sourceDuration: newDuration,
-                    ),
+                    current.copyWith(timelineStartTime: newStart),
                   );
                 }
-              }
-            },
-            onTrimStartEnd: () {
-              if (isSelected) {
-                controller.endClipDrag(track);
-              }
-            },
-            onTrimEndBegin: () {
-              if (isSelected) {
-                controller.startClipDrag(clip);
-              }
-            },
-            onTrimEnd: (deltaSeconds) {
-              if (isSelected && controller.dragCurrentClip != null) {
-                final current = controller.dragCurrentClip!;
-                final newDuration = current.sourceDuration + deltaSeconds;
-
-                // Basic validation
-                if (newDuration > 0.1) {
-                  controller.updateClipDrag(
-                    current.copyWith(sourceDuration: newDuration),
-                  );
+              },
+              onDragEnd: () {
+                if (isSelected) {
+                  controller.endClipDrag(track);
                 }
-              }
-            },
-            onTrimEndEnd: () {
-              if (isSelected) {
-                controller.endClipDrag(track);
-              }
-            },
-          );
-        }).toList(),
+              },
+              onTrimStartBegin: () {
+                if (isSelected) {
+                  controller.startClipDrag(clip);
+                }
+              },
+              onTrimStart: (deltaSeconds) {
+                if (isSelected && controller.dragCurrentClip != null) {
+                  final current = controller.dragCurrentClip!;
+                  double newStart = current.timelineStartTime + deltaSeconds;
+
+                  newStart = controller.snapToPlayheadOrClips(newStart);
+
+                  final actualDelta = newStart - current.timelineStartTime;
+                  final newSourceStart = current.sourceStartTime + actualDelta;
+                  final newDuration = current.sourceDuration - actualDelta;
+
+                  // Basic validation
+                  if (newStart >= 0 && newDuration > 0.1) {
+                    controller.updateClipDrag(
+                      current.copyWith(
+                        timelineStartTime: newStart,
+                        sourceStartTime: newSourceStart,
+                        sourceDuration: newDuration,
+                      ),
+                    );
+                  }
+                }
+              },
+              onTrimStartEnd: () {
+                if (isSelected) {
+                  controller.endClipDrag(track);
+                }
+              },
+              onTrimEndBegin: () {
+                if (isSelected) {
+                  controller.startClipDrag(clip);
+                }
+              },
+              onTrimEnd: (deltaSeconds) {
+                if (isSelected && controller.dragCurrentClip != null) {
+                  final current = controller.dragCurrentClip!;
+
+                  double endTarget =
+                      current.timelineStartTime +
+                      current.sourceDuration +
+                      deltaSeconds;
+                  endTarget = controller.snapToPlayheadOrClips(endTarget);
+
+                  final newDuration = endTarget - current.timelineStartTime;
+
+                  // Basic validation
+                  if (newDuration > 0.1) {
+                    controller.updateClipDrag(
+                      current.copyWith(sourceDuration: newDuration),
+                    );
+                  }
+                }
+              },
+              onTrimEndEnd: () {
+                if (isSelected) {
+                  controller.endClipDrag(track);
+                }
+              },
+            );
+          }).toList(),
+        ),
       ),
     );
   }

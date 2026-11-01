@@ -143,4 +143,115 @@ class TimelineController extends ChangeNotifier {
     }
     return null;
   }
+
+  void splitSelectedClipAtPlayhead() {
+    final selectedClip = getSelectedClip();
+    final track = getTrackForSelectedClip();
+
+    if (selectedClip != null && track != null) {
+      // Ensure playhead is within clip bounds
+      if (_playheadPosition > selectedClip.timelineStartTime &&
+          _playheadPosition <
+              (selectedClip.timelineStartTime + selectedClip.sourceDuration)) {
+        final command = SplitClipCommand(
+          track: track,
+          originalClip: selectedClip,
+          splitTimeInTimeline: _playheadPosition,
+        );
+        executeCommand(command);
+      }
+    }
+  }
+
+  void deleteSelectedClip() {
+    final selectedClip = getSelectedClip();
+    final track = getTrackForSelectedClip();
+
+    if (selectedClip != null && track != null) {
+      final command = DeleteClipCommand(track: track, clip: selectedClip);
+      executeCommand(command);
+      clearSelection();
+    }
+  }
+
+  void duplicateSelectedClip() {
+    final selectedClip = getSelectedClip();
+    final track = getTrackForSelectedClip();
+
+    if (selectedClip != null && track != null) {
+      final command = DuplicateClipCommand(
+        track: track,
+        originalClip: selectedClip,
+      );
+      executeCommand(command);
+    }
+  }
+
+  void clearSelection() {
+    if (_selectedClipId != null) {
+      _selectedClipId = null;
+      notifyListeners();
+    }
+  }
+
+  void fitTimeline(double screenWidth) {
+    if (_project == null) return;
+
+    double maxDuration = 0.0;
+    for (var track in _project!.tracks) {
+      for (var clip in track.clips) {
+        final end = clip.timelineStartTime + clip.sourceDuration;
+        if (end > maxDuration) {
+          maxDuration = end;
+        }
+      }
+    }
+
+    if (maxDuration > 0) {
+      // Base zoom level based on pixelsPerSecond in InteractiveTimeline
+      const double pixelsPerSecond = 100.0;
+      double newZoom = screenWidth / (maxDuration * pixelsPerSecond);
+
+      // Allow a small padding
+      newZoom *= 0.95;
+
+      setZoomLevel(newZoom);
+      setScrollOffset(0.0);
+    }
+  }
+
+  double snapToPlayheadOrClips(double time, {double thresholdPixels = 10.0}) {
+    if (_project == null) return time;
+
+    // Convert pixel threshold to seconds based on current zoom
+    const double pixelsPerSecond = 100.0;
+    final double thresholdSeconds =
+        thresholdPixels / (zoomLevel * pixelsPerSecond);
+
+    double? closestSnap;
+    double minDistance = double.infinity;
+
+    void checkSnap(double target) {
+      final double distance = (time - target).abs();
+      if (distance <= thresholdSeconds && distance < minDistance) {
+        minDistance = distance;
+        closestSnap = target;
+      }
+    }
+
+    // Snap to playhead
+    checkSnap(_playheadPosition);
+
+    // Snap to clip boundaries
+    for (var track in _project!.tracks) {
+      for (var clip in track.clips) {
+        // Skip checking snap to the clip being dragged itself to avoid weird snapping to itself
+        // (Handled by caller using new drag clip values which won't match existing clip bounds anyway)
+        checkSnap(clip.timelineStartTime);
+        checkSnap(clip.timelineStartTime + clip.sourceDuration);
+      }
+    }
+
+    return closestSnap ?? time;
+  }
 }

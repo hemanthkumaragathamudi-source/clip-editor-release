@@ -23,6 +23,10 @@ void main() {
     expect(find.text('CAPTION'), findsOneWidget);
     expect(find.text('TEXT'), findsOneWidget);
 
+    // Check toolbar buttons are present
+    expect(find.byTooltip('Undo (Ctrl+Z)'), findsOneWidget);
+    expect(find.byTooltip('Split at Playhead (Ctrl+B)'), findsOneWidget);
+
     mockMediaPlayerService.dispose();
   });
 }

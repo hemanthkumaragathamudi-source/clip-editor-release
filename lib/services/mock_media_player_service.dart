@@ -20,4 +20,22 @@ class MockMediaPlayerService implements MediaPlayerService {
       ),
     );
   }
+
+  @override
+  void play() {}
+
+  @override
+  void pause() {}
+
+  @override
+  void seek(Duration position) {}
+
+  @override
+  Stream<Duration> get positionStream => const Stream.empty();
+
+  @override
+  Stream<Duration> get durationStream => const Stream.empty();
+
+  @override
+  Stream<bool> get isPlayingStream => const Stream.empty();
 }

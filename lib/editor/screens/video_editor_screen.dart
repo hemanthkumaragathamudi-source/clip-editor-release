@@ -8,6 +8,7 @@ import '../models/project_models.dart';
 import '../models/timeline_command.dart';
 import '../controllers/timeline_controller.dart';
 import '../widgets/interactive_timeline.dart';
+import 'dart:async';
 
 class VideoEditorScreen extends StatefulWidget {
   final MediaPlayerService mediaPlayerService;
@@ -22,15 +23,68 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   EditorProject? _currentProject;
   late final TimelineController _timelineController;
 
+  StreamSubscription? _positionSubscription;
+  StreamSubscription? _durationSubscription;
+  StreamSubscription? _isPlayingSubscription;
+
+  bool _isPlaying = false;
+
   @override
   void initState() {
     super.initState();
     _timelineController = TimelineController();
     _createNewProject();
+
+    // Listen to media player changes
+    _positionSubscription = widget.mediaPlayerService.positionStream.listen((
+      pos,
+    ) {
+      if (_isPlaying) {
+        // Only update playhead if playing to prevent feedback loop during seeking
+        _timelineController.setPlayheadPosition(pos.inMilliseconds / 1000.0);
+      }
+    });
+
+    _durationSubscription = widget.mediaPlayerService.durationStream.listen((
+      dur,
+    ) {
+      if (mounted) {
+        setState(() {
+          // Future use for duration display if needed
+        });
+      }
+    });
+
+    _isPlayingSubscription = widget.mediaPlayerService.isPlayingStream.listen((
+      playing,
+    ) {
+      if (mounted) {
+        setState(() {
+          _isPlaying = playing;
+        });
+      }
+    });
+
+    _timelineController.addListener(_onTimelineChanged);
+  }
+
+  void _onTimelineChanged() {
+    // If not playing, seek the video player to match the playhead
+    if (!_isPlaying) {
+      widget.mediaPlayerService.seek(
+        Duration(
+          milliseconds: (_timelineController.playheadPosition * 1000).toInt(),
+        ),
+      );
+    }
   }
 
   @override
   void dispose() {
+    _timelineController.removeListener(_onTimelineChanged);
+    _positionSubscription?.cancel();
+    _durationSubscription?.cancel();
+    _isPlayingSubscription?.cancel();
     _timelineController.dispose();
     super.dispose();
   }
@@ -55,24 +109,11 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     });
   }
 
-  void _splitSelectedClip() {
-    final selectedClip = _timelineController.getSelectedClip();
-    final track = _timelineController.getTrackForSelectedClip();
-
-    if (selectedClip != null && track != null) {
-      final playhead = _timelineController.playheadPosition;
-
-      // Ensure playhead is within clip bounds
-      if (playhead > selectedClip.timelineStartTime &&
-          playhead <
-              (selectedClip.timelineStartTime + selectedClip.sourceDuration)) {
-        final command = SplitClipCommand(
-          track: track,
-          originalClip: selectedClip,
-          splitTimeInTimeline: playhead,
-        );
-        _timelineController.executeCommand(command);
-      }
+  void _togglePlayback() {
+    if (_isPlaying) {
+      widget.mediaPlayerService.pause();
+    } else {
+      widget.mediaPlayerService.play();
     }
   }
 
@@ -81,6 +122,11 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     if (result != null && result.path != null) {
       final path = result.path!;
 
+      widget.mediaPlayerService.open(path);
+
+      // Wait a moment for duration to become available, or just mock it for now since
+      // media_kit duration stream might take time.
+      // (Using 10.0 mock still, as per prior code, but can be updated via stream later)
       final mediaId = const Uuid().v4();
       final newAsset = MediaAsset(
         id: mediaId,
@@ -108,8 +154,6 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
           );
         }
       });
-
-      widget.mediaPlayerService.open(path);
     }
   }
 
@@ -121,8 +165,30 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
             _timelineController.undo(),
         const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
             _timelineController.redo(),
-        const SingleActivator(LogicalKeyboardKey.keyS): () =>
-            _splitSelectedClip(),
+        const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
+            _timelineController.splitSelectedClipAtPlayhead(),
+        const SingleActivator(LogicalKeyboardKey.keyD, control: true): () =>
+            _timelineController.duplicateSelectedClip(),
+        const SingleActivator(LogicalKeyboardKey.delete): () =>
+            _timelineController.deleteSelectedClip(),
+        const SingleActivator(LogicalKeyboardKey.home): () =>
+            _timelineController.setPlayheadPosition(0.0),
+        const SingleActivator(LogicalKeyboardKey.end): () {
+          // Simplistic end
+          double maxDur = 0;
+          if (_currentProject != null) {
+            for (var t in _currentProject!.tracks) {
+              for (var c in t.clips) {
+                if (c.timelineStartTime + c.sourceDuration > maxDur) {
+                  maxDur = c.timelineStartTime + c.sourceDuration;
+                }
+              }
+            }
+          }
+          _timelineController.setPlayheadPosition(maxDur);
+        },
+        const SingleActivator(LogicalKeyboardKey.space): () =>
+            _togglePlayback(),
       },
       child: Focus(
         autofocus: true,
@@ -149,16 +215,76 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
               // Project name and toolbar area
               Padding(
                 padding: const EdgeInsets.all(8.0),
-                child: Row(
-                  children: [
-                    ElevatedButton.icon(
-                      onPressed: _importMedia,
-                      icon: const Icon(Icons.video_call),
-                      label: const Text('Import Media'),
-                    ),
-                    const Spacer(),
-                    const Text('Tools space'),
-                  ],
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      ElevatedButton.icon(
+                        onPressed: _importMedia,
+                        icon: const Icon(Icons.video_call),
+                        label: const Text('Import Media'),
+                      ),
+                      const SizedBox(width: 16),
+                      IconButton(
+                        icon: const Icon(Icons.undo),
+                        tooltip: 'Undo (Ctrl+Z)',
+                        onPressed: () => _timelineController.undo(),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.redo),
+                        tooltip: 'Redo (Ctrl+Y)',
+                        onPressed: () => _timelineController.redo(),
+                      ),
+                      const VerticalDivider(),
+                      IconButton(
+                        icon: const Icon(Icons.call_split),
+                        tooltip: 'Split at Playhead (Ctrl+B)',
+                        onPressed: () =>
+                            _timelineController.splitSelectedClipAtPlayhead(),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.copy),
+                        tooltip: 'Duplicate (Ctrl+D)',
+                        onPressed: () =>
+                            _timelineController.duplicateSelectedClip(),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.delete),
+                        tooltip: 'Delete (Del)',
+                        onPressed: () =>
+                            _timelineController.deleteSelectedClip(),
+                      ),
+                      const VerticalDivider(),
+                      IconButton(
+                        icon: const Icon(Icons.zoom_out),
+                        tooltip: 'Zoom Out',
+                        onPressed: () => _timelineController.setZoomLevel(
+                          _timelineController.zoomLevel * 0.8,
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.zoom_in),
+                        tooltip: 'Zoom In',
+                        onPressed: () => _timelineController.setZoomLevel(
+                          _timelineController.zoomLevel * 1.2,
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.fit_screen),
+                        tooltip: 'Fit Timeline',
+                        onPressed: () {
+                          final width = MediaQuery.of(context).size.width;
+                          _timelineController.fitTimeline(width);
+                        },
+                      ),
+                      const SizedBox(width: 16),
+                      IconButton(
+                        icon: Icon(_isPlaying ? Icons.pause : Icons.play_arrow),
+                        tooltip: 'Play/Pause (Space)',
+                        onPressed: _togglePlayback,
+                      ),
+                    ],
+                  ),
                 ),
               ),
 

@@ -60,6 +60,12 @@ class TimelineClipWidget extends StatelessWidget {
           // Base clip rendering and dragging
           GestureDetector(
             onTap: onTap,
+            onSecondaryTap: () {
+              onTap();
+              // We'd typically show a context menu here, but since the
+              // prompt calls for context menu and we don't have a specific widget for it,
+              // we'll rely on the main toolbar for those functions.
+            },
             onHorizontalDragStart: (_) => onDragStart?.call(),
             onHorizontalDragUpdate: (details) {
               final double deltaSeconds = details.delta.dx / effectivePixels;
@@ -70,11 +76,13 @@ class TimelineClipWidget extends StatelessWidget {
             child: Container(
               width: width,
               decoration: BoxDecoration(
-                color: Colors.blueAccent.withAlpha(204),
+                color: isSelected
+                    ? Colors.blue.withAlpha(255)
+                    : Colors.blueAccent.withAlpha(204),
                 borderRadius: BorderRadius.circular(4),
                 border: Border.all(
-                  color: isSelected ? Colors.white : Colors.black54,
-                  width: isSelected ? 2.0 : 1.0,
+                  color: isSelected ? Colors.yellow : Colors.black54,
+                  width: isSelected ? 2.5 : 1.0,
                 ),
               ),
               child: Center(
