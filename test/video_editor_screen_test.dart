@@ -15,11 +15,11 @@ void main() {
     expect(find.text('Import Media'), findsOneWidget);
     expect(find.text('No media selected'), findsOneWidget);
 
-    // Check initial timeline tracks are rendered
-    expect(find.text('video'), findsOneWidget);
-    expect(find.text('audio'), findsOneWidget);
-    expect(find.text('caption'), findsOneWidget);
-    expect(find.text('text'), findsOneWidget);
+    // Check initial timeline tracks are rendered (InteractiveTimeline makes them uppercase)
+    expect(find.text('VIDEO'), findsOneWidget);
+    expect(find.text('AUDIO'), findsOneWidget);
+    expect(find.text('CAPTION'), findsOneWidget);
+    expect(find.text('TEXT'), findsOneWidget);
 
     mockMediaPlayerService.dispose();
   });
