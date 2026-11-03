@@ -65,5 +65,30 @@ void main() {
       expect(clip, isNotNull);
       expect(clip!.id, 'c1');
     });
+
+    test('Snapping logic', () {
+      controller.setZoomLevel(
+        1.0,
+      ); // 1.0 zoom = 100 pixels per sec. 10 pixel threshold = 0.1 seconds
+      controller.setPlayheadPosition(2.0); // Playhead at 2.0s
+
+      // Should snap to playhead
+      expect(controller.snapToPlayheadOrClips(1.95), 2.0);
+      expect(controller.snapToPlayheadOrClips(2.05), 2.0);
+      expect(controller.snapToPlayheadOrClips(2.15), 2.15); // Out of threshold
+
+      // Clip 1 is at 0.0 - 5.0
+      expect(controller.snapToPlayheadOrClips(0.05), 0.0);
+      expect(controller.snapToPlayheadOrClips(4.95), 5.0);
+    });
+
+    test('Fit Timeline', () {
+      controller.fitTimeline(1000.0);
+      // Max duration is 5.0s. pixelsPerSecond = 100.
+      // Expected zoom: 1000 / (5.0 * 100) = 2.0
+      // Padding: 2.0 * 0.95 = 1.9
+      expect(controller.zoomLevel, 1.9);
+      expect(controller.scrollOffset, 0.0);
+    });
   });
 }

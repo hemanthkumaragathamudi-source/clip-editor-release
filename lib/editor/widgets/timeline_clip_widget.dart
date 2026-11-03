@@ -17,6 +17,9 @@ class TimelineClipWidget extends StatelessWidget {
   final VoidCallback? onTrimStartEnd;
   final VoidCallback? onTrimEndBegin;
   final VoidCallback? onTrimEndEnd;
+  final VoidCallback? onSplit;
+  final VoidCallback? onDuplicate;
+  final VoidCallback? onDelete;
 
   const TimelineClipWidget({
     super.key,
@@ -35,7 +38,34 @@ class TimelineClipWidget extends StatelessWidget {
     this.onTrimStartEnd,
     this.onTrimEndBegin,
     this.onTrimEndEnd,
+    this.onSplit,
+    this.onDuplicate,
+    this.onDelete,
   });
+
+  void _showContextMenu(BuildContext context, Offset globalPosition) {
+    onTap(); // Select the clip first
+
+    final RenderBox overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox;
+
+    showMenu(
+      context: context,
+      position: RelativeRect.fromRect(
+        globalPosition & const Size(40, 40),
+        Offset.zero & overlay.size,
+      ),
+      items: [
+        PopupMenuItem(value: 'split', child: const Text('Split at Playhead')),
+        PopupMenuItem(value: 'duplicate', child: const Text('Duplicate')),
+        PopupMenuItem(value: 'delete', child: const Text('Delete')),
+      ],
+    ).then((value) {
+      if (value == 'split') onSplit?.call();
+      if (value == 'duplicate') onDuplicate?.call();
+      if (value == 'delete') onDelete?.call();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -60,6 +90,9 @@ class TimelineClipWidget extends StatelessWidget {
           // Base clip rendering and dragging
           GestureDetector(
             onTap: onTap,
+            onSecondaryTapDown: (details) {
+              _showContextMenu(context, details.globalPosition);
+            },
             onHorizontalDragStart: (_) => onDragStart?.call(),
             onHorizontalDragUpdate: (details) {
               final double deltaSeconds = details.delta.dx / effectivePixels;
@@ -70,11 +103,13 @@ class TimelineClipWidget extends StatelessWidget {
             child: Container(
               width: width,
               decoration: BoxDecoration(
-                color: Colors.blueAccent.withAlpha(204),
+                color: isSelected
+                    ? Colors.blue.withAlpha(255)
+                    : Colors.blueAccent.withAlpha(204),
                 borderRadius: BorderRadius.circular(4),
                 border: Border.all(
-                  color: isSelected ? Colors.white : Colors.black54,
-                  width: isSelected ? 2.0 : 1.0,
+                  color: isSelected ? Colors.yellow : Colors.black54,
+                  width: isSelected ? 2.5 : 1.0,
                 ),
               ),
               child: Center(

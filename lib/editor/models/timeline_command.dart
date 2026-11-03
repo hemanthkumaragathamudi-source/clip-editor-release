@@ -134,3 +134,65 @@ class AddClipCommand extends TimelineCommand {
     track.clips.removeWhere((c) => c.id == clip.id);
   }
 }
+
+class DeleteClipCommand extends TimelineCommand {
+  final TimelineTrack track;
+  final TimelineClip clip;
+  int _deletedIndex = -1;
+
+  DeleteClipCommand({required this.track, required this.clip});
+
+  @override
+  void execute() {
+    _deletedIndex = track.clips.indexWhere((c) => c.id == clip.id);
+    if (_deletedIndex != -1) {
+      track.clips.removeAt(_deletedIndex);
+    }
+  }
+
+  @override
+  void undo() {
+    if (_deletedIndex != -1 && _deletedIndex <= track.clips.length) {
+      track.clips.insert(_deletedIndex, clip);
+    } else {
+      track.clips.add(clip);
+    }
+  }
+}
+
+class DuplicateClipCommand extends TimelineCommand {
+  final TimelineTrack track;
+  final TimelineClip originalClip;
+  late final TimelineClip _duplicatedClip;
+  int _insertedIndex = -1;
+
+  DuplicateClipCommand({required this.track, required this.originalClip}) {
+    // Duplicate next to original
+    _duplicatedClip = originalClip.copyWith(
+      id: const Uuid().v4(),
+      timelineStartTime:
+          originalClip.timelineStartTime + originalClip.sourceDuration,
+    );
+  }
+
+  @override
+  void execute() {
+    final originalIndex = track.clips.indexWhere(
+      (c) => c.id == originalClip.id,
+    );
+    if (originalIndex != -1) {
+      _insertedIndex = originalIndex + 1;
+      track.clips.insert(_insertedIndex, _duplicatedClip);
+    } else {
+      _insertedIndex = track.clips.length;
+      track.clips.add(_duplicatedClip);
+    }
+  }
+
+  @override
+  void undo() {
+    if (_insertedIndex != -1) {
+      track.clips.removeAt(_insertedIndex);
+    }
+  }
+}
