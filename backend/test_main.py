@@ -346,7 +346,7 @@ def test_analyze_highlights_provider_failure():
 
         assert response.status_code == 502
         assert response.json()["detail"] == (
-            "Gemini service is temporarily unavailable. Please try again later."
+            "Gemini analysis service is temporarily unavailable."
         )
         assert "Internal Server Error" not in response.json()["detail"]
 
@@ -363,7 +363,7 @@ def test_analyze_highlights_unexpected_exception():
         })
 
         assert response.status_code == 502
-        assert response.json()["detail"] == "An unexpected error occurred while communicating with Gemini API."
+        assert response.json()["detail"] == "Gemini analysis service is temporarily unavailable."
         assert "Secret raw error message" not in response.json()["detail"]
 
 
@@ -724,3 +724,176 @@ def test_export_partial_failure():
 
         assert results[1]["id"] == "C02"
         assert results[1]["success"] is True
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"}, clear=True)
+def test_analyze_highlights_uses_default_gemini_model():
+    import json
+
+    class FakeResponse:
+        text = json.dumps({"candidates": []})
+
+    with mock.patch("main.genai.Client") as MockClient:
+        mock_instance = MockClient.return_value
+        mock_instance.models.generate_content.return_value = FakeResponse()
+
+        response = client.post(
+            "/analyze-highlights",
+            json={
+                "segments": [
+                    {"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}
+                ]
+            },
+        )
+
+        assert response.status_code == 200
+
+        call_kwargs = mock_instance.models.generate_content.call_args.kwargs
+        assert call_kwargs["model"] == "gemini-3.5-flash-lite"
+
+
+@mock.patch.dict(
+    os.environ,
+    {"GEMINI_API_KEY": "valid_key", "GEMINI_MODEL": "custom-test-model"},
+)
+def test_analyze_highlights_respects_gemini_model_override():
+    import json
+
+    class FakeResponse:
+        text = json.dumps({"candidates": []})
+
+    with mock.patch("main.genai.Client") as MockClient:
+        mock_instance = MockClient.return_value
+        mock_instance.models.generate_content.return_value = FakeResponse()
+
+        response = client.post(
+            "/analyze-highlights",
+            json={
+                "segments": [
+                    {"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}
+                ]
+            },
+        )
+
+        assert response.status_code == 200
+
+        call_kwargs = mock_instance.models.generate_content.call_args.kwargs
+        assert call_kwargs["model"] == "custom-test-model"
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
+def test_analyze_highlights_rejects_excluded_overlap_but_keeps_new_clip():
+    import json
+
+    def make_candidate(title, start, end):
+        return {
+            "suggested_title": title,
+            "start_time": start,
+            "end_time": end,
+            "estimated_duration_seconds": end - start,
+            "opening_words": "Start",
+            "closing_words": "End",
+            "core_moment": "Core moment",
+            "why_it_could_work": "Reason",
+            "hook_assessment": "Good hook",
+            "suggested_on_screen_hook": None,
+            "editing_notes": "Notes",
+            "context_or_risk_notes": "None",
+            "overall_score": 9,
+            "score_rationale": "Strong moment",
+            "score_breakdown": {
+                "hook_strength": 9,
+                "retention_potential": 9,
+                "emotional_impact_or_usefulness": 9,
+                "standalone_clarity": 9,
+                "shareability_or_discussion_potential": 9,
+            },
+        }
+
+    class FakeResponse:
+        text = json.dumps({
+            "candidates": [
+                make_candidate("Previously excluded moment", 10, 20),
+                make_candidate("New moment", 30, 40),
+            ]
+        })
+
+    with mock.patch("main.genai.Client") as MockClient:
+        mock_instance = MockClient.return_value
+        mock_instance.models.generate_content.return_value = FakeResponse()
+
+        response = client.post(
+            "/analyze-highlights",
+            json={
+                "segments": [
+                    {"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}
+                ],
+                "exclude_clips": [
+                    {
+                        "id": "OLD1",
+                        "start_time": 10,
+                        "end_time": 20,
+                        "topic": "Previously excluded",
+                    }
+                ],
+            },
+        )
+
+    assert response.status_code == 200
+    candidates = response.json()["candidates"]
+    assert len(candidates) == 1
+    assert candidates[0]["suggested_title"] == "New moment"
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
+def test_analyze_highlights_ignores_invalid_exclusion_timestamps():
+    import json
+
+    class FakeResponse:
+        text = json.dumps({
+            "candidates": [
+                {
+                    "suggested_title": "Valid new moment",
+                    "start_time": 10.0,
+                    "end_time": 20.0,
+                    "estimated_duration_seconds": 10.0,
+                    "opening_words": "Start",
+                    "closing_words": "End",
+                    "core_moment": "Core moment",
+                    "why_it_could_work": "Reason",
+                    "hook_assessment": "Good hook",
+                    "suggested_on_screen_hook": None,
+                    "editing_notes": "Notes",
+                    "context_or_risk_notes": "None",
+                    "overall_score": 9,
+                    "score_rationale": "Strong moment",
+                    "score_breakdown": {
+                        "hook_strength": 9,
+                        "retention_potential": 9,
+                        "emotional_impact_or_usefulness": 9,
+                        "standalone_clarity": 9,
+                        "shareability_or_discussion_potential": 9,
+                    },
+                }
+            ]
+        })
+
+    with mock.patch("main.genai.Client") as MockClient:
+        mock_instance = MockClient.return_value
+        mock_instance.models.generate_content.return_value = FakeResponse()
+
+        response = client.post(
+            "/analyze-highlights",
+            json={
+                "segments": [
+                    {"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}
+                ],
+                "exclude_clips": [
+                    {
+                        "id": "INVALID1",
+                        "start_time": 20,
+                        "end_time": 10,
+                        "topic": "Invalid interval",
+                    }
+                ],
+            },
+        )
+
+    assert response.status_code == 200
+    candidates = response.json()["candidates"]
+    assert len(candidates) == 1
+    assert candidates[0]["suggested_title"] == "Valid new moment"

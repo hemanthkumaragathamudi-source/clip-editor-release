@@ -16,6 +16,7 @@ from google.genai import types
 from google.genai.errors import APIError
 
 logger = logging.getLogger(__name__)
+
 app = FastAPI()
 
 class TranscriptionRequest(BaseModel):
@@ -277,7 +278,7 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
             detail="Gemini API key is not configured in the backend environment."
         )
 
-    gemini_model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite")
+    gemini_model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
     client = genai.Client(api_key=api_key.strip())
 
     if not request.segments:
@@ -381,6 +382,7 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
             )
 
             # Map known status codes to safe client-facing messages.
+
             if status_code == 401 or status_code == 403:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -395,12 +397,13 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
 
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Gemini service is temporarily unavailable. Please try again later."
+                detail="Gemini analysis service is temporarily unavailable."
             )
         except Exception:
+            logger.exception("Unexpected error during Gemini analysis")
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="An unexpected error occurred while communicating with Gemini API."
+                detail="Gemini analysis service is temporarily unavailable."
             )
 
         try:
@@ -442,7 +445,36 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
                     candidate.end_time - candidate.start_time
                 )
 
+                # Reject candidates that substantially overlap previously excluded clips.
+                is_excluded = False
+
+                for excluded in request.exclude_clips or []:
+                    if (
+                        not math.isfinite(excluded.start_time)
+                        or not math.isfinite(excluded.end_time)
+                        or excluded.end_time <= excluded.start_time
+                    ):
+                        continue
+
+                    overlap_start = max(candidate.start_time, excluded.start_time)
+                    overlap_end = min(candidate.end_time, excluded.end_time)
+
+                    if overlap_end > overlap_start:
+                        overlap_duration = overlap_end - overlap_start
+                        candidate_duration = candidate.end_time - candidate.start_time
+                        excluded_duration = excluded.end_time - excluded.start_time
+
+                        if overlap_duration > 0.5 * min(
+                            candidate_duration, excluded_duration
+                        ):
+                            is_excluded = True
+                            break
+
+                if is_excluded:
+                    continue
+
                 chunk_candidates.append(candidate)
+
 
             all_candidates.extend(chunk_candidates)
 
