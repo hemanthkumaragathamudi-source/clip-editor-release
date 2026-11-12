@@ -3,3 +3,4 @@ uvicorn
 pytest
 httpx
 google-genai==2.34.0
+httpx2==2.16.0
