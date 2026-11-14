@@ -28,9 +28,10 @@ void main() {
     expect(find.text('0 clips selected'), findsOneWidget);
     expect(find.text('No clips exported yet.'), findsOneWidget);
 
-    // Verify Select Video button is present
+    // Verify Select Video button and API Key fields are present
     expect(find.widgetWithText(ElevatedButton, 'Select Video'), findsOneWidget);
     expect(find.widgetWithText(TextField, 'Groq API Key'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Gemini API Key'), findsOneWidget);
 
     // Analyze Highlights button shouldn't be there yet (no video/transcript)
     expect(

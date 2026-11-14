@@ -88,11 +88,9 @@ def test_transcribe_valid_file():
 def test_analyze_highlights_missing_api_key():
     response = client.post("/analyze-highlights", json={
         "segments": [{"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}],
-        "api_key": "valid_key"
     })
     assert response.status_code == 401
-    assert "Gemini API key is not configured" in response.json()["detail"]
-
+    assert response.json()["detail"] == "Gemini API key is required for analysis."
 
 @mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
 def test_analyze_highlights_empty_transcript():
@@ -897,3 +895,129 @@ def test_analyze_highlights_ignores_invalid_exclusion_timestamps():
     candidates = response.json()["candidates"]
     assert len(candidates) == 1
     assert candidates[0]["suggested_title"] == "Valid new moment"
+
+def test_analyze_highlights_validates_segments_before_client_init():
+    with mock.patch("main.genai.Client") as mock_client:
+        # Empty segments without API key -> 400 Bad Request, client never called
+        res_empty = client.post("/analyze-highlights", json={"segments": []})
+        assert res_empty.status_code == 400
+        assert "Transcript segments are required" in res_empty.json()["detail"]
+        mock_client.assert_not_called()
+
+        # Invalid timestamps (start > end) without API key -> 400 Bad Request, client never called
+        res_invalid = client.post(
+            "/analyze-highlights",
+            json={"segments": [{"start_time": 10.0, "end_time": 5.0, "text": "bad"}]},
+        )
+        assert res_invalid.status_code == 400
+        assert "Invalid timestamps" in res_invalid.json()["detail"]
+        mock_client.assert_not_called()
+
+        # Negative timestamps without API key -> 400 Bad Request, client never called
+        res_neg = client.post(
+            "/analyze-highlights",
+            json={"segments": [{"start_time": -1.0, "end_time": 5.0, "text": "bad"}]},
+        )
+        assert res_neg.status_code == 400
+        assert "Invalid timestamps" in res_neg.json()["detail"]
+        mock_client.assert_not_called()
+
+
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
+def test_analyze_highlights_gemini_400_does_not_expose_provider_error(caplog):
+    from google.genai.errors import APIError
+
+    with mock.patch("main.genai.Client") as mock_client:
+        mock_instance = mock_client.return_value
+
+        api_error = APIError(code=400, response_json={}, response=mock.Mock())
+        secret_key = "AIzaSySecretApiKey123456789012345678"
+        api_error.message = f"Detailed provider internal error with key={secret_key}"
+
+        mock_instance.models.generate_content.side_effect = api_error
+
+        with caplog.at_level("WARNING"):
+            response = client.post(
+                "/analyze-highlights",
+                json={
+                    "segments": [
+                        {"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}
+                    ],
+                },
+            )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Invalid request to Gemini API."
+        assert "Detailed provider internal error" not in response.json()["detail"]
+        assert secret_key not in response.json()["detail"]
+        # Ensure server-side logs do not contain the unredacted API key
+        assert secret_key not in caplog.text
+
+
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
+def test_analyze_highlights_handles_none_response_safely():
+    with mock.patch("main.genai.Client") as mock_client:
+        mock_instance = mock_client.return_value
+        mock_instance.models.generate_content.return_value = None
+
+        response = client.post(
+            "/analyze-highlights",
+            json={
+                "segments": [
+                    {"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}
+                ],
+            },
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["candidates"] == []
+        assert "response was malformed" in data["notice"]
+
+
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "valid_key"})
+def test_analyze_highlights_handles_empty_text_response_safely():
+    class EmptyResponse:
+        @property
+        def text(self):
+            return "   "
+
+    with mock.patch("main.genai.Client") as mock_client:
+        mock_instance = mock_client.return_value
+        mock_instance.models.generate_content.return_value = EmptyResponse()
+
+        response = client.post(
+            "/analyze-highlights",
+            json={
+                "segments": [
+                    {"start_time": 0.0, "end_time": 50.0, "text": "Test transcript"}
+                ],
+            },
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["candidates"] == []
+        assert "response was malformed" in data["notice"]
+
+
+@mock.patch.dict(os.environ, {"GEMINI_API_KEY": "env_key"})
+def test_analyze_highlights_request_key_takes_priority_over_env():
+    with mock.patch("main.genai.Client") as mock_client:
+        mock_instance = mock_client.return_value
+
+        class FakeResponse:
+            text = '{"candidates": []}'
+
+        mock_instance.models.generate_content.return_value = FakeResponse()
+
+        response = client.post(
+            "/analyze-highlights",
+            json={
+                "segments": [{"start_time": 0.0, "end_time": 10.0, "text": "hello"}],
+                "api_key": "request_override_key",
+            },
+        )
+        assert response.status_code == 200
+        mock_client.assert_called_once()
+        assert mock_client.call_args.kwargs["api_key"] == "request_override_key"

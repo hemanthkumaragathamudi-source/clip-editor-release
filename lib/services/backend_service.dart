@@ -7,13 +7,20 @@ import 'package:path/path.dart' as p;
 import '../models/analysis_models.dart';
 import '../models/transcript_item.dart';
 
+typedef ProcessStarter = Future<Process> Function(
+  String executable,
+  List<String> arguments,
+);
+
 class BackendService {
   Process? _backendProcess;
   int? _port;
   bool _isHealthy = false;
+  String? _startupError;
 
   bool get isHealthy => _isHealthy;
   int? get port => _port;
+  String? get startupError => _startupError;
 
   @visibleForTesting
   set portForTesting(int p) {
@@ -21,24 +28,72 @@ class BackendService {
     _isHealthy = true;
   }
 
-  Future<void> startBackend() async {
+  /// Returns the expected Python executable path within the project virtual environment.
+  /// On Windows: `<baseDirectory>/backend/venv/Scripts/python.exe`
+  /// On other platforms: `<baseDirectory>/backend/venv/bin/python`
+  String getPythonExecutablePath({
+    String? baseDirectory,
+    bool? isWindows,
+  }) {
+    final base = baseDirectory ?? Directory.current.path;
+    final windows = isWindows ?? Platform.isWindows;
+    final context = windows ? p.windows : p.posix;
+    return windows
+        ? context.join(base, 'backend', 'venv', 'Scripts', 'python.exe')
+        : context.join(base, 'backend', 'venv', 'bin', 'python');
+  }
+
+  /// Resolves the virtual environment Python executable and verifies it exists.
+  /// Throws [FileSystemException] with a clear error message if missing.
+  String resolvePythonExecutable({
+    String? baseDirectory,
+    bool? isWindows,
+  }) {
+    final pythonPath = getPythonExecutablePath(
+      baseDirectory: baseDirectory,
+      isWindows: isWindows,
+    );
+    if (!File(pythonPath).existsSync()) {
+      throw FileSystemException(
+        'Python virtual environment executable not found at "$pythonPath". '
+        'Please ensure the virtual environment is set up at backend/venv.',
+        pythonPath,
+      );
+    }
+    return pythonPath;
+  }
+
+  Future<void> startBackend({
+    String? baseDirectory,
+    String? pythonExecutablePath,
+    bool rethrowOnError = false,
+    @visibleForTesting ProcessStarter? processStarter,
+  }) async {
     // Attempt to start the backend on a free port
     try {
+      _startupError = null;
       _port = await _getFreePort();
 
-      // The path to the Python backend script will depend on execution context,
-      // but for this milestone we assume we are running from the app root and
-      // python is in the PATH (or we are in a dev environment).
-      // We'll launch Python using 'python' assuming it's configured for the environment.
-      final mainPyPath = p.join(Directory.current.path, 'backend', 'main.py');
+      final base = baseDirectory ?? Directory.current.path;
+      final pythonPath = pythonExecutablePath ??
+          resolvePythonExecutable(baseDirectory: base);
 
-      if (kDebugMode) {
-        debugPrint(
-          'Starting python backend from $mainPyPath on port $_port...',
+      final mainPyPath = p.join(base, 'backend', 'main.py');
+      if (!File(mainPyPath).existsSync()) {
+        throw FileSystemException(
+          'Backend script not found at "$mainPyPath".',
+          mainPyPath,
         );
       }
 
-      _backendProcess = await Process.start('python', [
+      if (kDebugMode) {
+        debugPrint(
+          'Starting python backend using $pythonPath from $mainPyPath on port $_port...',
+        );
+      }
+
+      final starter = processStarter ?? Process.start;
+      _backendProcess = await starter(pythonPath, [
         mainPyPath,
         '--port',
         '$_port',
@@ -56,11 +111,17 @@ class BackendService {
       bool success = await _waitForBackend();
       if (!success) {
         if (kDebugMode) debugPrint('Backend failed to become healthy.');
+        _startupError =
+            'Backend process started on port $_port but failed to respond to health checks.';
         _isHealthy = false;
       }
     } catch (e) {
+      _startupError = e.toString();
       if (kDebugMode) debugPrint('Failed to start backend: $e');
       _isHealthy = false;
+      if (rethrowOnError) {
+        rethrow;
+      }
     }
   }
 
@@ -71,6 +132,26 @@ class BackendService {
       _backendProcess = null;
       _isHealthy = false;
     }
+  }
+
+  String _extractErrorMessage(http.Response response, String fallbackMessage) {
+    try {
+      final errorBody = jsonDecode(response.body);
+      if (errorBody is Map<String, dynamic>) {
+        final detail = errorBody['detail'];
+        if (detail is String && detail.trim().isNotEmpty) {
+          return detail.trim();
+        } else if (detail is List && detail.isNotEmpty) {
+          final first = detail.first;
+          if (first is Map && first['msg'] != null) {
+            return '$fallbackMessage: ${first['msg']} (HTTP ${response.statusCode})';
+          }
+        }
+      }
+    } catch (_) {
+      // Non-JSON body or decoding failure; do not expose raw response body.
+    }
+    return '$fallbackMessage (HTTP ${response.statusCode})';
   }
 
   // Exposed for testing
@@ -97,8 +178,9 @@ class BackendService {
     if (response.statusCode == 200) {
       return jsonDecode(response.body) as Map<String, dynamic>;
     } else {
-      final errorBody = jsonDecode(response.body);
-      throw Exception(errorBody['detail'] ?? 'Failed to transcribe video');
+      throw Exception(
+        _extractErrorMessage(response, 'Failed to transcribe video'),
+      );
     }
   }
 
@@ -143,8 +225,9 @@ class BackendService {
       final decoded = jsonDecode(response.body) as Map<String, dynamic>;
       return AnalyzeHighlightsResponse.fromJson(decoded);
     } else {
-      final errorBody = jsonDecode(response.body);
-      throw Exception(errorBody['detail'] ?? 'Failed to analyze highlights');
+      throw Exception(
+        _extractErrorMessage(response, 'Failed to analyze highlights'),
+      );
     }
   }
 
@@ -171,8 +254,9 @@ class BackendService {
       final results = decoded['results'] as List<dynamic>;
       return results.cast<Map<String, dynamic>>();
     } else {
-      final errorBody = jsonDecode(response.body);
-      throw Exception(errorBody['detail'] ?? 'Failed to export clips');
+      throw Exception(
+        _extractErrorMessage(response, 'Failed to export clips'),
+      );
     }
   }
 
