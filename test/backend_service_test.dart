@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:clip_editor/services/backend_service.dart';
 import 'package:clip_editor/models/analysis_models.dart';
 import 'package:clip_editor/models/transcript_item.dart';
@@ -247,6 +248,28 @@ void main() {
       },
     );
 
+    test(
+      'analyzeHighlights succeeds without apiKey to support environment fallback',
+      () async {
+        service.portForTesting = port;
+
+        final result = await service.analyzeHighlights(
+          segments: [
+            TranscriptItem(
+              startTime: Duration.zero,
+              endTime: const Duration(seconds: 10),
+              text: 'Hello flutter',
+            ),
+          ],
+          requestedCount: 5,
+        );
+
+        expect(result, isA<AnalyzeHighlightsResponse>());
+        expect(result.candidates.length, 1);
+        expect(result.candidates.first.clipId, 'C01');
+      },
+    );
+
     test('analyzeHighlights throws exception on failure', () async {
       service.portForTesting = port;
 
@@ -256,4 +279,313 @@ void main() {
       );
     });
   });
+
+  group('BackendService Error Handling Tests', () {
+    HttpServer? server;
+    int port = 0;
+    late BackendService service;
+
+    setUp(() async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      port = server!.port;
+      service = BackendService();
+      service.portForTesting = port;
+    });
+
+    tearDown(() async {
+      await server?.close(force: true);
+    });
+
+    test(
+      'does not expose raw HTTP response bodies on HTML or text error',
+      () async {
+        const rawHtmlBody =
+            '<html><body>502 Bad Gateway: upstream server crash trace</body></html>';
+        server!.listen((HttpRequest request) {
+          request.response
+            ..statusCode = 502
+            ..headers.contentType = ContentType.html
+            ..write(rawHtmlBody)
+            ..close();
+        });
+
+        expect(
+          () => service.transcribeVideo('file.mp4', apiKey: 'key'),
+          throwsA(
+            isA<Exception>().having(
+              (e) => e.toString(),
+              'message',
+              allOf([
+                contains('HTTP 502'),
+                isNot(contains('<html>')),
+                isNot(contains('trace')),
+              ]),
+            ),
+          ),
+        );
+
+        expect(
+          () => service.analyzeHighlights(
+            segments: [
+              TranscriptItem(
+                startTime: Duration.zero,
+                endTime: const Duration(seconds: 5),
+                text: 'test',
+              ),
+            ],
+            requestedCount: 1,
+          ),
+          throwsA(
+            isA<Exception>().having(
+              (e) => e.toString(),
+              'message',
+              allOf([
+                contains('HTTP 502'),
+                isNot(contains('<html>')),
+                isNot(contains('trace')),
+              ]),
+            ),
+          ),
+        );
+
+        expect(
+          () => service.exportClips(videoPath: 'file.mp4', clips: []),
+          throwsA(
+            isA<Exception>().having(
+              (e) => e.toString(),
+              'message',
+              allOf([
+                contains('HTTP 502'),
+                isNot(contains('<html>')),
+                isNot(contains('trace')),
+              ]),
+            ),
+          ),
+        );
+      },
+    );
+
+    test('preserves structured JSON detail messages', () async {
+      server!.listen((HttpRequest request) {
+        request.response
+          ..statusCode = 400
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode({
+              'detail': 'Invalid timestamps in transcript segments.',
+            }),
+          )
+          ..close();
+      });
+
+      expect(
+        () => service.analyzeHighlights(
+          segments: [],
+          requestedCount: 1,
+        ),
+        throwsA(
+          isA<Exception>().having(
+            (e) => e.toString(),
+            'message',
+            contains('Invalid timestamps in transcript segments.'),
+          ),
+        ),
+      );
+    });
+  });
+
+  group('BackendService python executable resolution and startup Tests', () {
+    test(
+      'getPythonExecutablePath returns Windows Scripts path when isWindows is true',
+      () {
+        final service = BackendService();
+        final path = service.getPythonExecutablePath(
+          baseDirectory: r'C:\mock_app',
+          isWindows: true,
+        );
+        expect(path, r'C:\mock_app\backend\venv\Scripts\python.exe');
+      },
+    );
+
+    test(
+      'getPythonExecutablePath returns POSIX bin path when isWindows is false',
+      () {
+        final service = BackendService();
+        final path = service.getPythonExecutablePath(
+          baseDirectory: '/mock_app',
+          isWindows: false,
+        );
+        expect(path, '/mock_app/backend/venv/bin/python');
+      },
+    );
+
+    test(
+      'resolvePythonExecutable throws FileSystemException when executable is missing',
+      () {
+        final tempDir = Directory.systemTemp.createTempSync(
+          'backend_test_missing_',
+        );
+        try {
+          final service = BackendService();
+          expect(
+            () => service.resolvePythonExecutable(baseDirectory: tempDir.path),
+            throwsA(
+              isA<FileSystemException>().having(
+                (e) => e.message,
+                'message',
+                contains('Python virtual environment executable not found'),
+              ),
+            ),
+          );
+        } finally {
+          tempDir.deleteSync(recursive: true);
+        }
+      },
+    );
+
+    test('resolvePythonExecutable returns path when executable exists', () {
+      final tempDir = Directory.systemTemp.createTempSync(
+        'backend_test_exists_',
+      );
+      try {
+        final service = BackendService();
+        final expectedPath = service.getPythonExecutablePath(
+          baseDirectory: tempDir.path,
+        );
+        File(expectedPath).createSync(recursive: true);
+
+        final resolved = service.resolvePythonExecutable(
+          baseDirectory: tempDir.path,
+        );
+        expect(resolved, expectedPath);
+      } finally {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test(
+      'startBackend sets startupError and isHealthy=false when venv is missing',
+      () async {
+        final tempDir = Directory.systemTemp.createTempSync(
+          'backend_test_start_missing_',
+        );
+        try {
+          final service = BackendService();
+          await service.startBackend(baseDirectory: tempDir.path);
+
+          expect(service.isHealthy, isFalse);
+          expect(service.startupError, isNotNull);
+          expect(
+            service.startupError,
+            contains('Python virtual environment executable not found'),
+          );
+        } finally {
+          tempDir.deleteSync(recursive: true);
+        }
+      },
+    );
+
+    test(
+      'startBackend rethrows FileSystemException when rethrowOnError is true',
+      () async {
+        final tempDir = Directory.systemTemp.createTempSync(
+          'backend_test_rethrow_',
+        );
+        try {
+          final service = BackendService();
+          expect(
+            () => service.startBackend(
+              baseDirectory: tempDir.path,
+              rethrowOnError: true,
+            ),
+            throwsA(isA<FileSystemException>()),
+          );
+        } finally {
+          tempDir.deleteSync(recursive: true);
+        }
+      },
+    );
+
+    test(
+      'startBackend launches resolved python executable with --port argument',
+      () async {
+        final tempDir = Directory.systemTemp.createTempSync(
+          'backend_test_mock_process_',
+        );
+        HttpServer? testServer;
+        try {
+          final service = BackendService();
+          final expectedPython = service.getPythonExecutablePath(
+            baseDirectory: tempDir.path,
+          );
+          File(expectedPython).createSync(recursive: true);
+          final mainPyPath = p.join(tempDir.path, 'backend', 'main.py');
+          File(mainPyPath).createSync(recursive: true);
+
+          String? capturedExecutable;
+          List<String>? capturedArgs;
+
+          Future<Process> mockProcessStarter(
+            String exec,
+            List<String> args,
+          ) async {
+            capturedExecutable = exec;
+            capturedArgs = args;
+
+            final portIndex = args.indexOf('--port');
+            final port = int.parse(args[portIndex + 1]);
+
+            testServer = await HttpServer.bind(
+              InternetAddress.loopbackIPv4,
+              port,
+            );
+            testServer!.listen((req) {
+              if (req.uri.path == '/health') {
+                req.response
+                  ..statusCode = 200
+                  ..headers.contentType = ContentType.json
+                  ..write(jsonEncode({'status': 'ok'}))
+                  ..close();
+              }
+            });
+
+            return _FakeProcess();
+          }
+
+          await service.startBackend(
+            baseDirectory: tempDir.path,
+            processStarter: mockProcessStarter,
+          );
+
+          expect(service.isHealthy, isTrue);
+          expect(capturedExecutable, expectedPython);
+          expect(capturedArgs, contains('--port'));
+          expect(capturedArgs, contains(mainPyPath));
+        } finally {
+          await testServer?.close(force: true);
+          tempDir.deleteSync(recursive: true);
+        }
+      },
+    );
+  });
+}
+
+class _FakeProcess implements Process {
+  @override
+  final int pid = 12345;
+
+  @override
+  final Future<int> exitCode = Future.value(0);
+
+  @override
+  final Stream<List<int>> stdout = const Stream.empty();
+
+  @override
+  final Stream<List<int>> stderr = const Stream.empty();
+
+  @override
+  IOSink get stdin => throw UnimplementedError();
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) => true;
 }

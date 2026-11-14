@@ -5,6 +5,10 @@ abstract class SecureStorageService {
   Future<String?> readApiKey();
   Future<void> writeApiKey(String key);
   Future<void> deleteApiKey();
+
+  Future<String?> readGeminiApiKey();
+  Future<void> writeGeminiApiKey(String key);
+  Future<void> deleteGeminiApiKey();
 }
 
 class DefaultSecureStorageService implements SecureStorageService {
@@ -12,47 +16,50 @@ class DefaultSecureStorageService implements SecureStorageService {
     wOptions: WindowsOptions(useBackwardCompatibility: false),
   );
   static const _apiKeyKey = 'groq_api_key';
+  static const _geminiApiKeyKey = 'gemini_api_key';
 
-  @override
-  Future<String?> readApiKey() async {
-    debugPrint('[Diagnostic] readApiKey entered');
+  Future<String?> _readKey(String storageKey, String label) async {
     try {
-      final value = await _storage.read(key: _apiKeyKey);
-      debugPrint(
-        'Secure storage read success: ${value != null ? 'Found key' : 'Key not found'}',
-      );
-      debugPrint('[Diagnostic] readApiKey exited');
+      final value = await _storage.read(key: storageKey);
       return value;
     } catch (e) {
-      debugPrint('Secure storage read error: $e');
-      debugPrint('[Diagnostic] readApiKey exited with error');
+      if (kDebugMode) debugPrint('Secure storage read($label) error: $e');
       return null;
     }
   }
 
-  @override
-  Future<void> writeApiKey(String key) async {
-    debugPrint('[Diagnostic] writeApiKey entered');
+  Future<void> _writeKey(String storageKey, String label, String key) async {
     try {
-      await _storage.write(key: _apiKeyKey, value: key);
-      debugPrint('Secure storage write success');
-      debugPrint('[Diagnostic] writeApiKey exited');
+      await _storage.write(key: storageKey, value: key);
     } catch (e) {
-      debugPrint('Secure storage write error: $e');
-      debugPrint('[Diagnostic] writeApiKey exited with error');
+      if (kDebugMode) debugPrint('Secure storage write($label) error: $e');
+    }
+  }
+
+  Future<void> _deleteKey(String storageKey, String label) async {
+    try {
+      await _storage.delete(key: storageKey);
+    } catch (e) {
+      if (kDebugMode) debugPrint('Secure storage delete($label) error: $e');
     }
   }
 
   @override
-  Future<void> deleteApiKey() async {
-    debugPrint('[Diagnostic] deleteApiKey entered');
-    try {
-      await _storage.delete(key: _apiKeyKey);
-      debugPrint('Secure storage delete success');
-      debugPrint('[Diagnostic] deleteApiKey exited');
-    } catch (e) {
-      debugPrint('Secure storage delete error: $e');
-      debugPrint('[Diagnostic] deleteApiKey exited with error');
-    }
-  }
+  Future<String?> readApiKey() => _readKey(_apiKeyKey, 'groq');
+
+  @override
+  Future<void> writeApiKey(String key) => _writeKey(_apiKeyKey, 'groq', key);
+
+  @override
+  Future<void> deleteApiKey() => _deleteKey(_apiKeyKey, 'groq');
+
+  @override
+  Future<String?> readGeminiApiKey() => _readKey(_geminiApiKeyKey, 'gemini');
+
+  @override
+  Future<void> writeGeminiApiKey(String key) =>
+      _writeKey(_geminiApiKeyKey, 'gemini', key);
+
+  @override
+  Future<void> deleteGeminiApiKey() => _deleteKey(_geminiApiKeyKey, 'gemini');
 }

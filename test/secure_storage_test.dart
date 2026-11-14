@@ -10,10 +10,13 @@ void main() {
     MockSecureStorageService.clear();
   });
 
-  testWidgets('Clip Editor loads API key from storage on startup', (
+  testWidgets('Clip Editor loads API keys from storage on startup', (
     WidgetTester tester,
   ) async {
-    final mockStorage = MockSecureStorageService(initialKey: 'test-api-key');
+    final mockStorage = MockSecureStorageService(
+      initialKey: 'test-api-key',
+      initialGeminiKey: 'test-gemini-key',
+    );
 
     await tester.pumpWidget(
       MaterialApp(
@@ -25,15 +28,21 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final textField = find.byType(TextField);
-    expect(textField, findsOneWidget);
+    final groqField = find.byKey(const Key('groq_api_key_field'));
+    final geminiField = find.byKey(const Key('gemini_api_key_field'));
+    expect(groqField, findsOneWidget);
+    expect(geminiField, findsOneWidget);
     expect(
-      (tester.widget(textField) as TextField).controller?.text,
+      (tester.widget(groqField) as TextField).controller?.text,
       'test-api-key',
+    );
+    expect(
+      (tester.widget(geminiField) as TextField).controller?.text,
+      'test-gemini-key',
     );
   });
 
-  testWidgets('Clip Editor saves API key on focus change', (
+  testWidgets('Clip Editor saves Groq API key on focus change', (
     WidgetTester tester,
   ) async {
     final mockStorage = MockSecureStorageService();
@@ -48,11 +57,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final textField = find.byType(TextField);
-    await tester.enterText(textField, 'new-api-key');
+    final groqField = find.byKey(const Key('groq_api_key_field'));
+    await tester.enterText(groqField, 'new-api-key');
 
     // Change focus to another node to ensure _onApiKeyFocusChanged is fired.
-    final textFieldWidget = tester.widget(textField) as TextField;
+    final textFieldWidget = tester.widget(groqField) as TextField;
     textFieldWidget.focusNode?.unfocus();
     await tester.pumpAndSettle();
 
@@ -60,10 +69,72 @@ void main() {
     expect(savedKey, 'new-api-key');
   });
 
-  testWidgets('Clip Editor clears API key when clear button is pressed', (
+  testWidgets('Clip Editor saves Gemini API key on focus change', (
     WidgetTester tester,
   ) async {
-    final mockStorage = MockSecureStorageService(initialKey: 'initial-key');
+    final mockStorage = MockSecureStorageService();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ClipEditorScreen(
+          mediaPlayerService: MockMediaPlayerService(),
+          secureStorageService: mockStorage,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final geminiField = find.byKey(const Key('gemini_api_key_field'));
+    await tester.enterText(geminiField, 'new-gemini-key');
+    await tester.pump();
+
+    // Verify key is NOT written on keystroke
+    expect(await mockStorage.readGeminiApiKey(), isNull);
+
+    final textFieldWidget = tester.widget(geminiField) as TextField;
+    textFieldWidget.focusNode?.unfocus();
+    await tester.pumpAndSettle();
+
+    final savedKey = await mockStorage.readGeminiApiKey();
+    expect(savedKey, 'new-gemini-key');
+  });
+
+  testWidgets('Clip Editor saves Gemini API key on submission', (
+    WidgetTester tester,
+  ) async {
+    final mockStorage = MockSecureStorageService();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ClipEditorScreen(
+          mediaPlayerService: MockMediaPlayerService(),
+          secureStorageService: mockStorage,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final geminiField = find.byKey(const Key('gemini_api_key_field'));
+    await tester.enterText(geminiField, 'submitted-gemini-key');
+    await tester.pump();
+
+    // Not saved on keystroke
+    expect(await mockStorage.readGeminiApiKey(), isNull);
+
+    // Save on field submission
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
+    expect(await mockStorage.readGeminiApiKey(), 'submitted-gemini-key');
+  });
+
+  testWidgets('Clip Editor clears Groq API key when clear button is pressed', (
+    WidgetTester tester,
+  ) async {
+    final mockStorage = MockSecureStorageService(
+      initialKey: 'initial-key',
+      initialGeminiKey: 'initial-gemini-key',
+    );
 
     await tester.pumpWidget(
       MaterialApp(
@@ -76,33 +147,70 @@ void main() {
     await tester.pumpAndSettle();
 
     // Verify initial state
-    final textField = find.byType(TextField);
+    final groqField = find.byKey(const Key('groq_api_key_field'));
     expect(
-      (tester.widget(textField) as TextField).controller?.text,
+      (tester.widget(groqField) as TextField).controller?.text,
       'initial-key',
     );
 
-    // Tap clear button
-    final clearButton = find.byIcon(Icons.clear);
+    // Tap Groq clear button
+    final clearButton = find.byKey(const Key('clear_groq_api_key_button'));
     expect(clearButton, findsOneWidget);
     await tester.tap(clearButton);
     await tester.pumpAndSettle();
 
-    // Verify UI is cleared
-    expect((tester.widget(textField) as TextField).controller?.text, isEmpty);
-
-    // Verify storage is cleared
-    final savedKey = await mockStorage.readApiKey();
-    expect(savedKey, isNull);
+    // Verify UI is cleared and Gemini key remains intact
+    expect((tester.widget(groqField) as TextField).controller?.text, isEmpty);
+    expect(await mockStorage.readApiKey(), isNull);
+    expect(await mockStorage.readGeminiApiKey(), 'initial-gemini-key');
   });
 
-  testWidgets('Clip Editor recreated mock storage retains key', (
+  testWidgets(
+    'Clip Editor clears Gemini API key when clear button is pressed',
+    (WidgetTester tester) async {
+      final mockStorage = MockSecureStorageService(
+        initialKey: 'initial-key',
+        initialGeminiKey: 'initial-gemini-key',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ClipEditorScreen(
+            mediaPlayerService: MockMediaPlayerService(),
+            secureStorageService: mockStorage,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final geminiField = find.byKey(const Key('gemini_api_key_field'));
+      expect(
+        (tester.widget(geminiField) as TextField).controller?.text,
+        'initial-gemini-key',
+      );
+
+      final clearButton = find.byKey(const Key('clear_gemini_api_key_button'));
+      expect(clearButton, findsOneWidget);
+      await tester.tap(clearButton);
+      await tester.pumpAndSettle();
+
+      expect(
+        (tester.widget(geminiField) as TextField).controller?.text,
+        isEmpty,
+      );
+      expect(await mockStorage.readGeminiApiKey(), isNull);
+      expect(await mockStorage.readApiKey(), 'initial-key');
+    },
+  );
+
+  testWidgets('Clip Editor recreated mock storage retains both keys', (
     WidgetTester tester,
   ) async {
     final mockStorage = MockSecureStorageService();
     await mockStorage.writeApiKey('saved-key');
+    await mockStorage.writeGeminiApiKey('saved-gemini-key');
     final recreatedStorage = MockSecureStorageService();
-    final key = await recreatedStorage.readApiKey();
-    expect(key, 'saved-key');
+    expect(await recreatedStorage.readApiKey(), 'saved-key');
+    expect(await recreatedStorage.readGeminiApiKey(), 'saved-gemini-key');
   });
 }

@@ -8,14 +8,212 @@ import glob
 import httpx
 import math
 import logging
+import json
+import re
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from google.genai import errors as genai_errors
 from typing import List, Optional
 from fastapi import FastAPI, HTTPException, status
 from pydantic import BaseModel, Field
 from google import genai
 from google.genai import types
-from google.genai.errors import APIError
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_GEMINI_TIMEOUT_MS = 120_000
+MAX_GEMINI_ATTEMPTS = 3
+DEFAULT_BASE_BACKOFF_SECONDS = 1.0
+MAX_BACKOFF_SECONDS = 30.0
+
+def get_gemini_timeout_ms() -> int:
+    raw_timeout = os.getenv("CLIP_EDITOR_GEMINI_TIMEOUT_MS", "").strip()
+    if not raw_timeout:
+        return DEFAULT_GEMINI_TIMEOUT_MS
+    try:
+        parsed = int(raw_timeout)
+        return parsed if parsed > 0 else DEFAULT_GEMINI_TIMEOUT_MS
+    except ValueError:
+        return DEFAULT_GEMINI_TIMEOUT_MS
+
+
+def _get_base_backoff_seconds() -> float:
+    raw = os.getenv("CLIP_EDITOR_GEMINI_RETRY_BASE_DELAY", "").strip()
+    if raw:
+        try:
+            value = float(raw)
+            if value >= 0:
+                return value
+        except ValueError:
+            pass
+    return DEFAULT_BASE_BACKOFF_SECONDS
+
+def _extract_retry_after(exc: Exception) -> Optional[float]:
+    """
+    Extract retry delay in seconds if provided by Gemini via Retry-After headers,
+    Google RPC RetryInfo, or error messages.
+    """
+    response = getattr(exc, "response", None)
+    if response is not None:
+        headers = getattr(response, "headers", None)
+        if headers:
+            retry_header = headers.get("retry-after") or headers.get("Retry-After")
+            if isinstance(retry_header, (int, float)):
+                return max(0.0, float(retry_header))
+            if isinstance(retry_header, str) and retry_header.strip():
+                try:
+                    return max(0.0, float(retry_header))
+                except ValueError:
+                    try:
+                        dt = parsedate_to_datetime(retry_header)
+                        diff = (dt - datetime.now(timezone.utc)).total_seconds()
+                        return max(0.0, diff)
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+    details = getattr(exc, "details", None)
+    raw_list: List[dict] = []
+    if isinstance(details, dict):
+        d_items = details.get("error", {}).get("details", []) or details.get("details", [])
+        if isinstance(d_items, list):
+            raw_list = [item for item in d_items if isinstance(item, dict)]
+    elif isinstance(details, list):
+        raw_list = [item for item in details if isinstance(item, dict)]
+
+    for item in raw_list:
+        delay = item.get("retryDelay") or item.get("retry_delay")
+        if isinstance(delay, str) and delay.endswith("s"):
+            try:
+                return max(0.0, float(delay[:-1]))
+            except ValueError:
+                pass
+        elif isinstance(delay, (int, float)):
+            return max(0.0, float(delay))
+        elif isinstance(delay, dict) and "seconds" in delay:
+            try:
+                return max(0.0, float(delay["seconds"]))
+            except (ValueError, TypeError):
+                pass
+
+    message = str(getattr(exc, "message", "") or str(exc))
+    match = re.search(r"retry (?:in|after) (\d+(?:\.\d+)?)\s*s?", message, re.IGNORECASE)
+    if match:
+        try:
+            return max(0.0, float(match.group(1)))
+        except ValueError:
+            pass
+
+    return None
+
+
+def _is_retryable_error(exc: Exception) -> bool:
+    """
+    Determine whether an error is transient and safe to retry.
+    Authentication errors (401/403) and client errors (400) are never retried.
+    HTTP 503, 429, 5xx server errors, and network/timeout errors are retried.
+    """
+    if isinstance(exc, genai_errors.APIError):
+        code = getattr(exc, "code", None)
+        if code in (401, 403):
+            return False
+        if code == 400:
+            return False
+        if code == 404:
+            return False
+        if code == 429:
+            return True
+        if code == 503:
+            return True
+        if code is not None and 500 <= code < 600:
+            return True
+        return False
+
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return True
+
+    if isinstance(exc, (httpx.RequestError, OSError)):
+        return True
+
+    return False
+
+
+def _sanitize_log_message(msg: str) -> str:
+    if not msg:
+        return ""
+    sanitized = re.sub(r'AIza[0-9A-Za-z\-_]{20,}', '[REDACTED_API_KEY]', msg)
+    sanitized = re.sub(r'(key|api_key|apikey)\s*=\s*[^\s&,;]+', r'\1=[REDACTED_KEY]', sanitized, flags=re.IGNORECASE)
+    sanitized = re.sub(r'(Bearer\s+)[^\s]+', r'\1[REDACTED_TOKEN]', sanitized, flags=re.IGNORECASE)
+    sanitized = re.sub(r'("?(?:api[-_]?key|key)"?\s*[:=]\s*"?[^"\'\s&,;]+"?);?', r'"api_key": "[REDACTED_KEY]"', sanitized, flags=re.IGNORECASE)
+    return sanitized
+
+
+def _raise_for_gemini_failure(exc: Exception, attempts: int = 1) -> None:
+    attempt_suffix = f" after {attempts} attempts" if attempts > 1 else ""
+
+    if isinstance(exc, genai_errors.APIError):
+        code = getattr(exc, "code", None)
+        message = str(getattr(exc, "message", "") or str(exc)).strip()
+        lowered = message.lower()
+
+        if code in (401, 403) or (
+            code == 400 and ("api key" in lowered or "api_key_invalid" in lowered)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid Gemini API key.",
+            )
+
+        if code == 400:
+            logger.warning(
+                "Gemini API returned 400 Bad Request%s: %s",
+                attempt_suffix,
+                _sanitize_log_message(message),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid request to Gemini API.",
+            )
+
+        if code == 429:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Gemini API rate limit exceeded{attempt_suffix}. Please wait and try again.",
+            )
+
+        if code == 503:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Gemini API is temporarily unavailable (high demand / overloaded){attempt_suffix}. Please try again later.",
+            )
+
+        if code in (408, 504):
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail=f"Gemini API request timed out{attempt_suffix}.",
+            )
+
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Gemini analysis service is temporarily unavailable.",
+        )
+
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=f"Gemini API request timed out{attempt_suffix}.",
+        )
+
+    if isinstance(exc, (httpx.RequestError, OSError)):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to communicate with Gemini API{attempt_suffix}: {type(exc).__name__}",
+        )
+
+    raise HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail="Gemini analysis service is temporarily unavailable.",
+    )
+
 
 app = FastAPI()
 
@@ -271,16 +469,6 @@ def transcribe_video(request: TranscriptionRequest):
 
 @app.post("/analyze-highlights", response_model=AnalyzeHighlightsResponse)
 def analyze_highlights(request: AnalyzeHighlightsRequest):
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not api_key or not api_key.strip():
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Gemini API key is not configured in the backend environment."
-        )
-
-    gemini_model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
-    client = genai.Client(api_key=api_key.strip())
-
     if not request.segments:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -289,11 +477,33 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
 
     # Validation: Ensure segments have valid timestamps
     for seg in request.segments:
-        if seg.start_time < 0 or seg.end_time < 0 or seg.start_time > seg.end_time:
+        if (
+            not math.isfinite(seg.start_time)
+            or not math.isfinite(seg.end_time)
+            or seg.start_time < 0
+            or seg.end_time < 0
+            or seg.start_time > seg.end_time
+        ):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid timestamps in transcript segments."
             )
+
+    request_api_key = (request.api_key or "").strip()
+    environment_api_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    api_key = request_api_key or environment_api_key
+    if not api_key:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Gemini API key is required for analysis."
+        )
+
+    gemini_model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    gemini_timeout_ms = get_gemini_timeout_ms()
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=gemini_timeout_ms),
+    )
 
     # Chunking strategy:
     # Target chunk size: 1200 words. Overlap: 150 words.
@@ -359,56 +569,66 @@ def analyze_highlights(request: AnalyzeHighlightsRequest):
             f"{transcript_text}"
         )
 
-        try:
-            response = client.models.generate_content(
-                model=gemini_model,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=AnalyzeHighlightsOutput,
-                    temperature=0.7,
-                ),
-            )
+        response = None
+        base_backoff = _get_base_backoff_seconds()
 
-        except APIError as e:
-            status_code = e.code if e.code else status.HTTP_502_BAD_GATEWAY
+        for attempt in range(1, MAX_GEMINI_ATTEMPTS + 1):
+            try:
+                response = client.models.generate_content(
+                    model=gemini_model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=AnalyzeHighlightsOutput,
+                        temperature=0.7,
+                    ),
+                )
+                break
 
-            # Keep provider diagnostics in server logs, not API responses.
-            logger.error(
-                "Gemini API request failed (status=%s): %s",
-                status_code,
-                e,
-                exc_info=True,
-            )
+            except Exception as exc:
+                is_retryable = _is_retryable_error(exc)
 
-            # Map known status codes to safe client-facing messages.
+                if not is_retryable or attempt == MAX_GEMINI_ATTEMPTS:
+                    logger.warning(
+                        "Gemini API request failed on chunk %d (attempt %d/%d, retryable=%s): %s",
+                        chunk_index,
+                        attempt,
+                        MAX_GEMINI_ATTEMPTS,
+                        is_retryable,
+                        _sanitize_log_message(str(getattr(exc, "message", "") or str(exc))),
+                    )
+                    _raise_for_gemini_failure(exc, attempts=attempt)
 
-            if status_code == 401 or status_code == 403:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Authentication failed. Please check your Gemini API key."
+                retry_after = _extract_retry_after(exc)
+                exp_delay = base_backoff * (2 ** (attempt - 1))
+                delay = min(
+                    MAX_BACKOFF_SECONDS,
+                    max(retry_after if retry_after is not None else 0.0, exp_delay),
                 )
 
-            elif status_code == 429:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Gemini API quota exceeded or rate limit reached."
+                logger.info(
+                    "Temporary failure on chunk %d (attempt %d/%d). Retrying in %.2fs (retry_after=%s)... Error: %s",
+                    chunk_index,
+                    attempt,
+                    MAX_GEMINI_ATTEMPTS,
+                    delay,
+                    retry_after,
+                    _sanitize_log_message(str(getattr(exc, "message", "") or str(exc))),
                 )
 
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Gemini analysis service is temporarily unavailable."
-            )
-        except Exception:
-            logger.exception("Unexpected error during Gemini analysis")
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Gemini analysis service is temporarily unavailable."
-            )
+                if delay > 0:
+                    time.sleep(delay)
+        if response is None:
+            logger.warning("Gemini API returned no response for chunk %d.", chunk_index)
+            continue
+
+        raw_text = getattr(response, "text", None)
+        if raw_text is None or not str(raw_text).strip():
+            logger.warning("Gemini API returned empty text for chunk %d.", chunk_index)
+            continue
 
         try:
-            content = response.text
-            import json
+            content = str(raw_text).strip()
             parsed_content = json.loads(content)
             chunk_candidates = []
 

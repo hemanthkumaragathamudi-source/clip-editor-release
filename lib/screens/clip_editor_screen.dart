@@ -35,6 +35,8 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   final BackendService _backendService = BackendService();
   final TextEditingController _apiKeyController = TextEditingController();
   final FocusNode _apiKeyFocusNode = FocusNode();
+  final TextEditingController _geminiApiKeyController = TextEditingController();
+  final FocusNode _geminiApiKeyFocusNode = FocusNode();
   late final SecureStorageService _secureStorageService;
 
   List<TranscriptItem> _transcripts = [];
@@ -58,23 +60,25 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
     _secureStorageService =
         widget.secureStorageService ?? DefaultSecureStorageService();
 
-    _loadApiKey();
+    _loadApiKeys();
 
     _apiKeyFocusNode.addListener(_onApiKeyFocusChanged);
+    _geminiApiKeyFocusNode.addListener(_onGeminiApiKeyFocusChanged);
 
     _initBackend();
   }
 
-  Future<void> _loadApiKey() async {
-    debugPrint('[Diagnostic] _loadApiKey entered');
-    final key = await _secureStorageService.readApiKey();
-    debugPrint(
-      '[Diagnostic] _loadApiKey read key, exists: ${key != null && key.isNotEmpty}',
-    );
-    if (key != null && mounted) {
-      _apiKeyController.text = key;
+  Future<void> _loadApiKeys() async {
+    final groqKey = await _secureStorageService.readApiKey();
+    final geminiKey = await _secureStorageService.readGeminiApiKey();
+    if (mounted) {
+      if (groqKey != null) {
+        _apiKeyController.text = groqKey;
+      }
+      if (geminiKey != null) {
+        _geminiApiKeyController.text = geminiKey;
+      }
     }
-    debugPrint('[Diagnostic] _loadApiKey exited');
   }
 
   void _onApiKeyFocusChanged() {
@@ -83,20 +87,34 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
     }
   }
 
+  void _onGeminiApiKeyFocusChanged() {
+    if (!_geminiApiKeyFocusNode.hasFocus) {
+      _saveGeminiApiKey();
+    }
+  }
+
   Future<void> _saveApiKey() async {
-    debugPrint('[Diagnostic] _saveApiKey entered');
     final key = _apiKeyController.text.trim();
     if (key.isNotEmpty) {
       await _secureStorageService.writeApiKey(key);
-      debugPrint('[Diagnostic] _saveApiKey completed');
-    } else {
-      debugPrint('[Diagnostic] _saveApiKey skipped (key is empty)');
     }
   }
 
   Future<void> _clearApiKey() async {
     await _secureStorageService.deleteApiKey();
     _apiKeyController.clear();
+  }
+
+  Future<void> _saveGeminiApiKey() async {
+    final key = _geminiApiKeyController.text.trim();
+    if (key.isNotEmpty) {
+      await _secureStorageService.writeGeminiApiKey(key);
+    }
+  }
+
+  Future<void> _clearGeminiApiKey() async {
+    await _secureStorageService.deleteGeminiApiKey();
+    _geminiApiKeyController.clear();
   }
 
   Future<void> _initBackend() async {
@@ -113,11 +131,15 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
     _apiKeyFocusNode.removeListener(_onApiKeyFocusChanged);
     _apiKeyFocusNode.dispose();
     _apiKeyController.dispose();
+    _geminiApiKeyFocusNode.removeListener(_onGeminiApiKeyFocusChanged);
+    _geminiApiKeyFocusNode.dispose();
+    _geminiApiKeyController.dispose();
     super.dispose();
   }
 
   Future<void> _handleSelectVideo() async {
     await _saveApiKey();
+    await _saveGeminiApiKey();
 
     setState(() {
       _isLoading = true;
@@ -218,8 +240,8 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   Future<void> _handleAnalyzeHighlights() async {
     if (_transcripts.isEmpty) return;
 
-    await _saveApiKey();
-    final apiKey = _apiKeyController.text.trim();
+    await _saveGeminiApiKey();
+    final geminiApiKey = _geminiApiKeyController.text.trim();
 
     setState(() {
       _isAnalyzing = true;
@@ -230,7 +252,7 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
       final response = await _backendService.analyzeHighlights(
         segments: _transcripts,
         requestedCount: _requestedCount,
-        apiKey: apiKey.isNotEmpty ? apiKey : null,
+        apiKey: geminiApiKey.isNotEmpty ? geminiApiKey : null,
         excludeClips: _exclusionHistory.isNotEmpty ? _exclusionHistory : null,
       );
 
@@ -458,7 +480,11 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
                     apiKeyController: _apiKeyController,
                     apiKeyFocusNode: _apiKeyFocusNode,
                     onClearApiKey: _clearApiKey,
-                    onApiKeyChanged: (_) => _saveApiKey(),
+                    onApiKeySubmitted: (_) => _saveApiKey(),
+                    geminiApiKeyController: _geminiApiKeyController,
+                    geminiApiKeyFocusNode: _geminiApiKeyFocusNode,
+                    onClearGeminiApiKey: _clearGeminiApiKey,
+                    onGeminiApiKeySubmitted: (_) => _saveGeminiApiKey(),
                   ),
                   if (_selectedVideoFilename != null)
                     Padding(
