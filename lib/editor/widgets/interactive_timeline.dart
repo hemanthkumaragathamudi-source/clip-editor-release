@@ -74,8 +74,8 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
                     Expanded(
                       child: ClipRect(
                         child: SingleChildScrollView(
-                          physics:
-                              const NeverScrollableScrollPhysics(), // Handled by gesture detector
+                          scrollDirection: Axis.vertical,
+                          physics: const ClampingScrollPhysics(),
                           child: Column(
                             children: widget.controller.project!.tracks.map((
                               track,
@@ -83,23 +83,118 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
                               return Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  // Track Header
+                                  // Track Header with controls
                                   Container(
                                     width: 100,
                                     height: 60,
                                     margin: const EdgeInsets.symmetric(
                                       vertical: 2.0,
                                     ),
-                                    padding: const EdgeInsets.all(8.0),
-                                    color: Colors.black87,
-                                    child: Center(
-                                      child: Text(
-                                        track.type.toUpperCase(),
-                                        style: const TextStyle(
-                                          color: Colors.white70,
-                                          fontWeight: FontWeight.bold,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 4.0,
+                                      vertical: 4.0,
+                                    ),
+                                    color: track.isLocked
+                                        ? Colors.grey[900]
+                                        : Colors.black87,
+                                    child: Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(
+                                              child: Text(
+                                                track.type.toUpperCase(),
+                                                style: TextStyle(
+                                                  color: track.isLocked
+                                                      ? Colors.orangeAccent
+                                                      : Colors.white70,
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 10,
+                                                ),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                            if (track.isLocked)
+                                              const Icon(
+                                                Icons.lock,
+                                                size: 11,
+                                                color: Colors.orangeAccent,
+                                              ),
+                                          ],
                                         ),
-                                      ),
+                                        const SizedBox(height: 6),
+                                        Row(
+                                          children: [
+                                            // Lock / Unlock button
+                                            Tooltip(
+                                              message: track.isLocked
+                                                  ? 'Unlock Track'
+                                                  : 'Lock Track',
+                                              child: InkWell(
+                                                onTap: () => widget.controller
+                                                    .toggleTrackLock(track),
+                                                child: Icon(
+                                                  track.isLocked
+                                                      ? Icons.lock
+                                                      : Icons.lock_open,
+                                                  size: 14,
+                                                  color: track.isLocked
+                                                      ? Colors.orangeAccent
+                                                      : Colors.white38,
+                                                ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            // Hide / Show button
+                                            Tooltip(
+                                              message: track.isHidden
+                                                  ? 'Show Track'
+                                                  : 'Hide Track',
+                                              child: InkWell(
+                                                onTap: () => widget.controller
+                                                    .toggleTrackVisibility(
+                                                      track,
+                                                    ),
+                                                child: Icon(
+                                                  track.isHidden
+                                                      ? Icons.visibility_off
+                                                      : Icons.visibility,
+                                                  size: 14,
+                                                  color: track.isHidden
+                                                      ? Colors.redAccent
+                                                      : Colors.white38,
+                                                ),
+                                              ),
+                                            ),
+                                            // Mute (Audio only)
+                                            if (track.type == 'audio') ...[
+                                              const SizedBox(width: 6),
+                                              Tooltip(
+                                                message: track.isMuted
+                                                    ? 'Unmute Track'
+                                                    : 'Mute Track',
+                                                child: InkWell(
+                                                  onTap: () => widget.controller
+                                                      .toggleTrackMute(track),
+                                                  child: Icon(
+                                                    track.isMuted
+                                                        ? Icons.volume_off
+                                                        : Icons.volume_up,
+                                                    size: 14,
+                                                    color: track.isMuted
+                                                        ? Colors.redAccent
+                                                        : Colors.white38,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ],
                                     ),
                                   ),
                                   // Track Content

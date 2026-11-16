@@ -65,6 +65,8 @@ class TimelineController extends ChangeNotifier {
   }
 
   void startClipDrag(TimelineClip clip) {
+    final track = getTrackForClip(clip);
+    if (track?.isLocked == true) return;
     _dragInitialClip = clip.copyWith();
     _dragCurrentClip = clip.copyWith();
     notifyListeners();
@@ -76,6 +78,12 @@ class TimelineController extends ChangeNotifier {
   }
 
   void endClipDrag(TimelineTrack track) {
+    if (track.isLocked) {
+      _dragInitialClip = null;
+      _dragCurrentClip = null;
+      notifyListeners();
+      return;
+    }
     if (_dragInitialClip != null && _dragCurrentClip != null) {
       bool timelineChanged =
           _dragInitialClip!.timelineStartTime !=
@@ -86,10 +94,11 @@ class TimelineController extends ChangeNotifier {
           _dragInitialClip!.sourceDuration != _dragCurrentClip!.sourceDuration;
 
       if (sourceChanged) {
+        final validatedClip = clampClipToSourceBounds(_dragCurrentClip!);
         final command = TrimClipCommand(
           track: track,
           originalClip: _dragInitialClip!,
-          newClip: _dragCurrentClip!,
+          newClip: validatedClip,
         );
         history.execute(command);
       } else if (timelineChanged) {
@@ -144,11 +153,32 @@ class TimelineController extends ChangeNotifier {
     return null;
   }
 
+  TimelineTrack? getTrackForClip(TimelineClip clip) {
+    if (_project == null) return null;
+    for (var track in _project!.tracks) {
+      for (var c in track.clips) {
+        if (c.id == clip.id) {
+          return track;
+        }
+      }
+    }
+    return null;
+  }
+
+  MediaAsset? getAssetForClip(TimelineClip clip) {
+    if (_project == null) return null;
+    try {
+      return _project!.mediaAssets.firstWhere((a) => a.id == clip.mediaAssetId);
+    } catch (_) {
+      return null;
+    }
+  }
+
   void splitSelectedClipAtPlayhead() {
     final selectedClip = getSelectedClip();
     final track = getTrackForSelectedClip();
 
-    if (selectedClip != null && track != null) {
+    if (selectedClip != null && track != null && !track.isLocked) {
       // Ensure playhead is within clip bounds
       if (_playheadPosition > selectedClip.timelineStartTime &&
           _playheadPosition <
@@ -167,7 +197,7 @@ class TimelineController extends ChangeNotifier {
     final selectedClip = getSelectedClip();
     final track = getTrackForSelectedClip();
 
-    if (selectedClip != null && track != null) {
+    if (selectedClip != null && track != null && !track.isLocked) {
       final command = DeleteClipCommand(track: track, clip: selectedClip);
       executeCommand(command);
       clearSelection();
@@ -178,12 +208,173 @@ class TimelineController extends ChangeNotifier {
     final selectedClip = getSelectedClip();
     final track = getTrackForSelectedClip();
 
-    if (selectedClip != null && track != null) {
+    if (selectedClip != null && track != null && !track.isLocked) {
       final command = DuplicateClipCommand(
         track: track,
         originalClip: selectedClip,
       );
       executeCommand(command);
+    }
+  }
+
+  /// Updates properties on the selected clip using [UpdateClipCommand] to preserve undo/redo.
+  void updateClipProperties(TimelineClip updatedClip) {
+    final track = getTrackForSelectedClip();
+    final current = getSelectedClip();
+    if (track == null || current == null || track.isLocked) return;
+
+    final command = UpdateClipCommand(
+      track: track,
+      originalClip: current,
+      updatedClip: updatedClip,
+    );
+    executeCommand(command);
+  }
+
+  /// Determines if [clip] can be placed on [track] based on clip and track types.
+  bool isClipCompatibleWithTrack(TimelineClip clip, TimelineTrack track) {
+    if (track.type == 'video') {
+      if (clip.textConfig != null || clip.captionConfig != null) return false;
+      final asset = getAssetForClip(clip);
+      if (asset != null && asset.type == 'audio') return false;
+      return true;
+    } else if (track.type == 'audio') {
+      if (clip.textConfig != null || clip.captionConfig != null) return false;
+      final asset = getAssetForClip(clip);
+      if (asset != null && asset.type == 'image') return false;
+      return true;
+    } else if (track.type == 'text') {
+      return clip.textConfig != null;
+    } else if (track.type == 'caption') {
+      return clip.captionConfig != null;
+    }
+    return true;
+  }
+
+  /// Determines if [asset] can be accepted onto [track].
+  bool isAssetCompatibleWithTrack(MediaAsset asset, TimelineTrack track) {
+    if (track.type == 'video') {
+      return asset.type == 'video' || asset.type == 'image';
+    } else if (track.type == 'audio') {
+      return asset.type == 'audio' || asset.type == 'video';
+    }
+    return false;
+  }
+
+  /// Checks if [clip] would overlap with any other clip on [track].
+  bool hasOverlapOnTrack(
+    TimelineTrack track,
+    TimelineClip clip, {
+    double? candidateStartTime,
+    double? candidateDuration,
+    String? excludeClipId,
+  }) {
+    final start = candidateStartTime ?? clip.timelineStartTime;
+    final duration = candidateDuration ?? clip.sourceDuration;
+    final end = start + duration;
+
+    for (final existing in track.clips) {
+      if (existing.id == (excludeClipId ?? clip.id)) continue;
+      final existingStart = existing.timelineStartTime;
+      final existingEnd = existing.timelineStartTime + existing.sourceDuration;
+
+      if (start < existingEnd - 0.001 && end > existingStart + 0.001) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Moves [clip] across tracks or within the same track.
+  bool moveClipToTrack(
+    TimelineClip clip,
+    TimelineTrack targetTrack, {
+    double? newStartTime,
+    bool preventOverlap = false,
+  }) {
+    if (_project == null) return false;
+    if (targetTrack.isLocked) return false;
+    if (!isClipCompatibleWithTrack(clip, targetTrack)) return false;
+
+    final effectiveStartTime = (newStartTime ?? clip.timelineStartTime).clamp(
+      0.0,
+      double.infinity,
+    );
+
+    if (preventOverlap &&
+        hasOverlapOnTrack(
+          targetTrack,
+          clip,
+          candidateStartTime: effectiveStartTime,
+          candidateDuration: clip.sourceDuration,
+          excludeClipId: clip.id,
+        )) {
+      return false;
+    }
+
+    final sourceTrack = getTrackForClip(clip);
+    if (sourceTrack == null || sourceTrack.isLocked) return false;
+
+    final updatedClip = clip.copyWith(timelineStartTime: effectiveStartTime);
+
+    if (sourceTrack.id == targetTrack.id) {
+      executeCommand(
+        MoveClipCommand(
+          track: sourceTrack,
+          originalClip: clip,
+          newTimelineStartTime: effectiveStartTime,
+        ),
+      );
+    } else {
+      executeCommand(
+        MoveClipCrossTrackCommand(
+          sourceTrack: sourceTrack,
+          targetTrack: targetTrack,
+          originalClip: clip,
+          newClip: updatedClip,
+        ),
+      );
+    }
+    return true;
+  }
+
+  /// Toggles track mute.
+  void toggleTrackMute(TimelineTrack track) {
+    track.isMuted = !track.isMuted;
+    notifyListeners();
+  }
+
+  /// Toggles track lock.
+  void toggleTrackLock(TimelineTrack track) {
+    track.isLocked = !track.isLocked;
+    notifyListeners();
+  }
+
+  /// Toggles track visibility.
+  void toggleTrackVisibility(TimelineTrack track) {
+    track.isHidden = !track.isHidden;
+    notifyListeners();
+  }
+
+  /// Sets track volume.
+  void setTrackVolume(TimelineTrack track, double volume) {
+    track.volume = volume.clamp(0.0, 1.0);
+    notifyListeners();
+  }
+
+  /// Steps playhead forward or backward by [frames] at given [fps].
+  void stepFrame(int frames, {double fps = 30.0}) {
+    final stepSeconds = frames / fps;
+    setPlayheadPosition(
+      (playheadPosition + stepSeconds).clamp(0.0, double.infinity),
+    );
+  }
+
+  /// Updates the project name.
+  void updateProjectName(String newName) {
+    if (_project != null) {
+      _project!.name = newName;
+      notifyListeners();
     }
   }
 
@@ -253,5 +444,43 @@ class TimelineController extends ChangeNotifier {
     }
 
     return closestSnap ?? time;
+  }
+
+  /// Returns the maximum available source media duration for [clip].
+  /// If the clip's asset duration is known and positive, that duration is returned;
+  /// otherwise falls back to the clip's current end point (sourceStartTime + sourceDuration).
+  double getMaxSourceDuration(TimelineClip clip) {
+    if (_project != null) {
+      for (final asset in _project!.mediaAssets) {
+        if (asset.id == clip.mediaAssetId) {
+          if (asset.durationSeconds > 0) {
+            return asset.durationSeconds;
+          }
+        }
+      }
+    }
+    return clip.sourceStartTime + clip.sourceDuration;
+  }
+
+  /// Clamps [clip] so that its sourceStartTime >= 0, sourceDuration >= 0.1,
+  /// timelineStartTime >= 0, and (sourceStartTime + sourceDuration) <= maxSourceDuration.
+  TimelineClip clampClipToSourceBounds(TimelineClip clip) {
+    final maxSource = getMaxSourceDuration(clip);
+    double sourceStart = clip.sourceStartTime < 0 ? 0.0 : clip.sourceStartTime;
+    if (sourceStart > maxSource - 0.1 && maxSource >= 0.1) {
+      sourceStart = maxSource - 0.1;
+    }
+    double duration = clip.sourceDuration < 0.1 ? 0.1 : clip.sourceDuration;
+    if (sourceStart + duration > maxSource && maxSource >= 0.1) {
+      duration = maxSource - sourceStart;
+      if (duration < 0.1) duration = 0.1;
+    }
+    double timelineStart =
+        clip.timelineStartTime < 0 ? 0.0 : clip.timelineStartTime;
+    return clip.copyWith(
+      sourceStartTime: sourceStart,
+      sourceDuration: duration,
+      timelineStartTime: timelineStart,
+    );
   }
 }

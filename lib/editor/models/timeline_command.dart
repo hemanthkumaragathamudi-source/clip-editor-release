@@ -196,3 +196,84 @@ class DuplicateClipCommand extends TimelineCommand {
     }
   }
 }
+
+class UpdateClipCommand extends TimelineCommand {
+  final TimelineTrack track;
+  final TimelineClip originalClip;
+  final TimelineClip updatedClip;
+
+  UpdateClipCommand({
+    required this.track,
+    required this.originalClip,
+    required this.updatedClip,
+  });
+
+  @override
+  void execute() {
+    final index = track.clips.indexWhere((c) => c.id == originalClip.id);
+    if (index != -1) {
+      track.clips[index] = updatedClip;
+    }
+  }
+
+  @override
+  void undo() {
+    final index = track.clips.indexWhere((c) => c.id == updatedClip.id);
+    if (index != -1) {
+      track.clips[index] = originalClip;
+    }
+  }
+}
+
+class MoveClipCrossTrackCommand extends TimelineCommand {
+  final TimelineTrack sourceTrack;
+  final TimelineTrack targetTrack;
+  final TimelineClip originalClip;
+  final TimelineClip newClip;
+  int _originalIndex = -1;
+
+  MoveClipCrossTrackCommand({
+    required this.sourceTrack,
+    required this.targetTrack,
+    required this.originalClip,
+    required this.newClip,
+  });
+
+  @override
+  void execute() {
+    _originalIndex =
+        sourceTrack.clips.indexWhere((c) => c.id == originalClip.id);
+    if (_originalIndex != -1) {
+      sourceTrack.clips.removeAt(_originalIndex);
+    }
+    targetTrack.clips.add(newClip);
+  }
+
+  @override
+  void undo() {
+    targetTrack.clips.removeWhere((c) => c.id == newClip.id);
+    if (_originalIndex != -1 && _originalIndex <= sourceTrack.clips.length) {
+      sourceTrack.clips.insert(_originalIndex, originalClip);
+    } else {
+      sourceTrack.clips.add(originalClip);
+    }
+  }
+}
+
+class AddClipsBatchCommand extends TimelineCommand {
+  final TimelineTrack track;
+  final List<TimelineClip> clips;
+
+  AddClipsBatchCommand({required this.track, required this.clips});
+
+  @override
+  void execute() {
+    track.clips.addAll(clips);
+  }
+
+  @override
+  void undo() {
+    final clipIds = clips.map((c) => c.id).toSet();
+    track.clips.removeWhere((c) => clipIds.contains(c.id));
+  }
+}

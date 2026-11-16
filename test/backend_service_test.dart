@@ -568,6 +568,415 @@ void main() {
       },
     );
   });
+
+  group('BackendService Timeline Render Tests', () {
+    HttpServer? server;
+    int port = 0;
+    late BackendService service;
+
+    setUp(() async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      port = server!.port;
+      service = BackendService();
+      service.portForTesting = port;
+
+      server!.listen((HttpRequest request) async {
+        if (request.uri.path == '/render-timeline' && request.method == 'POST') {
+          final content = await utf8.decoder.bind(request).join();
+          final data = jsonDecode(content) as Map<String, dynamic>;
+          if (data['output_path'] == 'invalid.mp4') {
+            request.response
+              ..statusCode = 400
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode({'detail': 'Invalid output path'}))
+              ..close();
+          } else {
+            request.response
+              ..statusCode = 200
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode({
+                'job_id': 'job-render-123',
+                'status': 'queued',
+                'progress': 0.0,
+                'output_path': data['output_path'],
+              }))
+              ..close();
+          }
+        } else if (request.uri.path == '/render-timeline/job-render-123' && request.method == 'GET') {
+          request.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({
+              'job_id': 'job-render-123',
+              'status': 'rendering',
+              'progress': 0.75,
+              'eta_seconds': 5.0,
+              'output_path': 'C:/media/out.mp4',
+            }))
+            ..close();
+        } else if (request.uri.path == '/render-timeline/job-render-123/cancel' && request.method == 'POST') {
+          request.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({
+              'job_id': 'job-render-123',
+              'status': 'cancelled',
+            }))
+            ..close();
+        } else {
+          request.response
+            ..statusCode = 404
+            ..close();
+        }
+      });
+    });
+
+    tearDown(() async {
+      await server?.close(force: true);
+    });
+
+    test('renderTimeline sends request and receives job id', () async {
+      final res = await service.renderTimeline(
+        projectJson: {'name': 'Test'},
+        outputPath: 'C:/media/out.mp4',
+        exportSettings: {'resolutionWidth': 1920, 'resolutionHeight': 1080},
+      );
+
+      expect(res['job_id'], 'job-render-123');
+      expect(res['status'], 'queued');
+    });
+
+    test('renderTimeline throws exception on error status', () async {
+      expect(
+        () => service.renderTimeline(
+          projectJson: {},
+          outputPath: 'invalid.mp4',
+          exportSettings: {},
+        ),
+        throwsException,
+      );
+    });
+
+    test('getRenderJobStatus returns current progress and eta', () async {
+      final status = await service.getRenderJobStatus('job-render-123');
+
+      expect(status['job_id'], 'job-render-123');
+      expect(status['status'], 'rendering');
+      expect(status['progress'], 0.75);
+      expect(status['eta_seconds'], 5.0);
+    });
+
+    test('cancelRenderJob returns cancelled status', () async {
+      final res = await service.cancelRenderJob('job-render-123');
+
+      expect(res['job_id'], 'job-render-123');
+      expect(res['status'], 'cancelled');
+    });
+
+    test('renderTimeline throws when backend is unavailable', () async {
+      final unavailService = BackendService();
+      expect(
+        () => unavailService.renderTimeline(
+          projectJson: {},
+          outputPath: 'out.mp4',
+          exportSettings: {},
+        ),
+        throwsException,
+      );
+    });
+  });
+
+  group('BackendService Lifecycle and Existing Backend Discovery Tests', () {
+    test('Backend initialization happening only once when called concurrently', () async {
+      final service = BackendService();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final port = server.port;
+
+      server.listen((req) {
+        if (req.uri.path == '/health') {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'status': 'ok'}))
+            ..close();
+        } else if (req.uri.path == '/openapi.json') {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'paths': {'/render-timeline': {}}}))
+            ..close();
+        }
+      });
+
+      try {
+        final f1 = service.initBackend(defaultExternalPort: port);
+        final f2 = service.initBackend(defaultExternalPort: port);
+        await Future.wait([f1, f2]);
+
+        expect(service.isHealthy, isTrue);
+        expect(service.port, port);
+        expect(service.isExternal, isTrue);
+      } finally {
+        await server.close(force: true);
+      }
+    });
+
+    test('Existing healthy server on port 8000 is adopted and reused', () async {
+      final service = BackendService();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final port = server.port;
+
+      server.listen((req) {
+        if (req.uri.path == '/health') {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'status': 'ok'}))
+            ..close();
+        } else if (req.uri.path == '/openapi.json') {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'paths': {'/render-timeline': {}}}))
+            ..close();
+        }
+      });
+
+      try {
+        await service.initBackend(defaultExternalPort: port);
+
+        expect(service.isHealthy, isTrue);
+        expect(service.port, port);
+        expect(service.isExternal, isTrue);
+        expect(service.isManaged, isFalse);
+      } finally {
+        await server.close(force: true);
+      }
+    });
+
+    test('No duplicate process launched when port 8000 is healthy', () async {
+      final service = BackendService();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final port = server.port;
+
+      server.listen((req) {
+        if (req.uri.path == '/health') {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'status': 'ok'}))
+            ..close();
+        } else if (req.uri.path == '/openapi.json') {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'paths': {'/render-timeline': {}}}))
+            ..close();
+        }
+      });
+
+      int processStartCallCount = 0;
+      Future<Process> mockStarter(String exec, List<String> args) async {
+        processStartCallCount++;
+        return _FakeProcess();
+      }
+
+      try {
+        await service.initBackend(
+          defaultExternalPort: port,
+          processStarter: mockStarter,
+        );
+
+        expect(service.isHealthy, isTrue);
+        expect(processStartCallCount, 0);
+      } finally {
+        await server.close(force: true);
+      }
+    });
+
+    test('Fallback to dynamic-port startup when port 8000 is unavailable', () async {
+      final tempDir = Directory.systemTemp.createTempSync('backend_fallback_test_');
+      HttpServer? dynamicServer;
+      try {
+        final service = BackendService();
+        final expectedPython = service.getPythonExecutablePath(baseDirectory: tempDir.path);
+        File(expectedPython).createSync(recursive: true);
+        final mainPyPath = p.join(tempDir.path, 'backend', 'main.py');
+        File(mainPyPath).createSync(recursive: true);
+
+        int processStartCallCount = 0;
+        int? capturedPort;
+
+        Future<Process> mockStarter(String exec, List<String> args) async {
+          processStartCallCount++;
+          final portIdx = args.indexOf('--port');
+          capturedPort = int.parse(args[portIdx + 1]);
+
+          dynamicServer = await HttpServer.bind(InternetAddress.loopbackIPv4, capturedPort!);
+          dynamicServer!.listen((req) {
+            if (req.uri.path == '/health') {
+              req.response
+                ..statusCode = 200
+                ..headers.contentType = ContentType.json
+                ..write(jsonEncode({'status': 'ok'}))
+                ..close();
+            }
+          });
+          return _FakeProcess();
+        }
+
+        final unusedSocket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final unusedPort = unusedSocket.port;
+        await unusedSocket.close();
+
+        await service.initBackend(
+          defaultExternalPort: unusedPort,
+          baseDirectory: tempDir.path,
+          processStarter: mockStarter,
+        );
+
+        expect(service.isHealthy, isTrue);
+        expect(service.isManaged, isTrue);
+        expect(service.isExternal, isFalse);
+        expect(processStartCallCount, 1);
+        expect(service.port, capturedPort);
+        expect(service.port, isNot(unusedPort));
+      } finally {
+        await dynamicServer?.close(force: true);
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('Unhealthy backend on default port is rejected', () async {
+      final service = BackendService();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final port = server.port;
+
+      server.listen((req) {
+        req.response
+          ..statusCode = 500
+          ..close();
+      });
+
+      try {
+        final isCompatible = await service.verifyBackendCompatibility(port);
+        expect(isCompatible, isFalse);
+      } finally {
+        await server.close(force: true);
+      }
+    });
+
+    test('Incompatible backend missing /render-timeline is rejected', () async {
+      final service = BackendService();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final port = server.port;
+
+      server.listen((req) {
+        if (req.uri.path == '/health') {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'status': 'ok'}))
+            ..close();
+        } else if (req.uri.path == '/openapi.json') {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'paths': {'/other-endpoint': {}}}))
+            ..close();
+        }
+      });
+
+      try {
+        final isCompatible = await service.verifyBackendCompatibility(port);
+        expect(isCompatible, isFalse);
+      } finally {
+        await server.close(force: true);
+      }
+    });
+
+    test('External backend is not terminated during application disposal', () async {
+      final service = BackendService();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final port = server.port;
+
+      server.listen((req) {
+        if (req.uri.path == '/health') {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'status': 'ok'}))
+            ..close();
+        } else if (req.uri.path == '/openapi.json') {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'paths': {'/render-timeline': {}}}))
+            ..close();
+        }
+      });
+
+      try {
+        await service.initBackend(defaultExternalPort: port);
+        expect(service.isExternal, isTrue);
+
+        await service.stopBackend();
+
+        expect(service.isHealthy, isFalse);
+        expect(service.port, isNull);
+
+        // Verify external server is still listening and healthy
+        final testClient = HttpClient();
+        final req = await testClient.getUrl(Uri.parse('http://127.0.0.1:$port/health'));
+        final res = await req.close();
+        expect(res.statusCode, 200);
+        testClient.close();
+      } finally {
+        await server.close(force: true);
+      }
+    });
+
+    test('Managed backend is disposed exactly once and idempotent', () async {
+      final service = BackendService();
+      final trackingProcess = _TrackingProcess();
+
+      service.managedProcessForTesting = trackingProcess;
+      expect(service.isManaged, isTrue);
+
+      await service.stopBackend();
+      expect(trackingProcess.killCount, 1);
+      expect(service.isHealthy, isFalse);
+
+      // Subsequent disposal should be a no-op
+      await service.stopBackend();
+      expect(trackingProcess.killCount, 1);
+    });
+  });
+}
+
+class _TrackingProcess implements Process {
+  int killCount = 0;
+
+  @override
+  final int pid = 99999;
+
+  @override
+  final Future<int> exitCode = Future.value(0);
+
+  @override
+  final Stream<List<int>> stdout = const Stream.empty();
+
+  @override
+  final Stream<List<int>> stderr = const Stream.empty();
+
+  @override
+  IOSink get stdin => throw UnimplementedError();
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    killCount++;
+    return true;
+  }
 }
 
 class _FakeProcess implements Process {

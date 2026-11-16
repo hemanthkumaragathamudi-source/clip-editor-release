@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 import '../models/project_models.dart';
+import 'audio_waveform_painter.dart';
 
 class TimelineClipWidget extends StatelessWidget {
   final TimelineClip clip;
+  final String trackType;
+  final List<double>? waveformPeaks;
+  final double assetTotalDuration;
   final double pixelsPerSecond;
   final double zoomLevel;
   final double scrollOffset;
@@ -24,6 +28,9 @@ class TimelineClipWidget extends StatelessWidget {
   const TimelineClipWidget({
     super.key,
     required this.clip,
+    this.trackType = 'video',
+    this.waveformPeaks,
+    this.assetTotalDuration = 0.0,
     required this.pixelsPerSecond,
     required this.zoomLevel,
     required this.scrollOffset,
@@ -100,25 +107,85 @@ class TimelineClipWidget extends StatelessWidget {
             },
             onHorizontalDragEnd: (_) => onDragEnd?.call(),
             onHorizontalDragCancel: () => onDragEnd?.call(),
-            child: Container(
-              width: width,
-              decoration: BoxDecoration(
-                color: isSelected
-                    ? Colors.blue.withAlpha(255)
-                    : Colors.blueAccent.withAlpha(204),
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(
-                  color: isSelected ? Colors.yellow : Colors.black54,
-                  width: isSelected ? 2.5 : 1.0,
-                ),
-              ),
-              child: Center(
-                child: Text(
-                  'Clip: ${clip.sourceDuration.toStringAsFixed(1)}s',
-                  style: const TextStyle(color: Colors.white, fontSize: 10),
-                  overflow: TextOverflow.clip,
-                ),
-              ),
+            child: Builder(
+              builder: (context) {
+                Color baseColor;
+                if (trackType == 'audio') {
+                  baseColor = isSelected ? Colors.teal.shade600 : Colors.teal.shade800;
+                } else if (trackType == 'caption' || clip.captionConfig != null) {
+                  baseColor = isSelected ? Colors.deepPurple.shade500 : Colors.deepPurple.shade700;
+                } else if (trackType == 'text' || clip.textConfig != null) {
+                  baseColor = isSelected ? Colors.orange.shade700 : Colors.deepOrange.shade800;
+                } else {
+                  baseColor = isSelected
+                      ? Colors.blue.withAlpha(255)
+                      : Colors.blueAccent.withAlpha(204);
+                }
+
+                return Container(
+                  width: width,
+                  decoration: BoxDecoration(
+                    color: baseColor,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(
+                      color: isSelected ? Colors.amberAccent : Colors.black54,
+                      width: isSelected ? 2.5 : 1.0,
+                    ),
+                    boxShadow: isSelected
+                        ? [
+                            BoxShadow(
+                              color: Colors.amberAccent.withAlpha(160),
+                              blurRadius: 6,
+                              spreadRadius: 1.5,
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: Stack(
+                    children: [
+                      if (waveformPeaks != null && waveformPeaks!.isNotEmpty)
+                        Positioned.fill(
+                          child: CustomPaint(
+                            painter: AudioWaveformPainter(
+                              peaks: waveformPeaks!,
+                              sourceStartTime: clip.sourceStartTime,
+                              sourceDuration: clip.sourceDuration,
+                              totalAssetDuration: assetTotalDuration > 0
+                                  ? assetTotalDuration
+                                  : clip.sourceDuration,
+                              waveColor: Colors.white.withAlpha(120),
+                            ),
+                          ),
+                        ),
+                      Center(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4.0),
+                          child: Text(
+                            clip.textConfig != null
+                                ? 'Text: "${clip.textConfig!.text}" (${clip.sourceDuration.toStringAsFixed(2)}s)'
+                                : (clip.captionConfig != null
+                                    ? 'CC: "${clip.captionConfig!.text}" (${clip.sourceDuration.toStringAsFixed(2)}s)'
+                                    : 'Clip: ${clip.sourceDuration.toStringAsFixed(2)}s'),
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 10,
+                              fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                              shadows: const [
+                                Shadow(
+                                  color: Colors.black87,
+                                  blurRadius: 2,
+                                  offset: Offset(0, 1),
+                                ),
+                              ],
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
           ),
           // Left trim handle
