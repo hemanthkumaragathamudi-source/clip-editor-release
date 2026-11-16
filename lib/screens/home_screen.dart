@@ -1,13 +1,19 @@
 import 'package:flutter/material.dart';
 import 'clip_editor_screen.dart';
 import '../editor/screens/video_editor_screen.dart';
+import '../services/backend_service.dart';
 import '../services/media_player_service.dart';
-import '../services/mock_media_player_service.dart';
+import '../services/native_media_player_service.dart';
 
 class HomeScreen extends StatefulWidget {
   final MediaPlayerService? mediaPlayerService;
+  final BackendService? backendService;
 
-  const HomeScreen({super.key, this.mediaPlayerService});
+  const HomeScreen({
+    super.key,
+    this.mediaPlayerService,
+    this.backendService,
+  });
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -17,17 +23,44 @@ class _HomeScreenState extends State<HomeScreen> {
   int _selectedIndex = 0;
 
   late final MediaPlayerService _editorMediaPlayer;
+  late final BackendService _backendService;
+  bool _ownsBackendService = false;
+
+  @visibleForTesting
+  BackendService get backendService => _backendService;
 
   @override
   void initState() {
     super.initState();
-    _editorMediaPlayer = widget.mediaPlayerService ?? MockMediaPlayerService();
+    _editorMediaPlayer =
+        widget.mediaPlayerService ?? NativeMediaPlayerService();
+    _editorMediaPlayer.initialize();
+
+    if (widget.backendService != null) {
+      _backendService = widget.backendService!;
+      _ownsBackendService = false;
+    } else {
+      _backendService = BackendService();
+      _ownsBackendService = true;
+    }
+
+    _initBackend();
+  }
+
+  Future<void> _initBackend() async {
+    await _backendService.initBackend();
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   @override
   void dispose() {
     if (widget.mediaPlayerService == null) {
       _editorMediaPlayer.dispose();
+    }
+    if (_ownsBackendService) {
+      _backendService.stopBackend();
     }
     super.dispose();
   }
@@ -63,8 +96,14 @@ class _HomeScreenState extends State<HomeScreen> {
             child: IndexedStack(
               index: _selectedIndex,
               children: [
-                ClipEditorScreen(mediaPlayerService: widget.mediaPlayerService),
-                VideoEditorScreen(mediaPlayerService: _editorMediaPlayer),
+                ClipEditorScreen(
+                  mediaPlayerService: widget.mediaPlayerService,
+                  backendService: _backendService,
+                ),
+                VideoEditorScreen(
+                  mediaPlayerService: _editorMediaPlayer,
+                  backendService: _backendService,
+                ),
               ],
             ),
           ),

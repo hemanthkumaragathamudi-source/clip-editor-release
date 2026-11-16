@@ -6,17 +6,23 @@ import 'media_player_service.dart';
 class NativeMediaPlayerService implements MediaPlayerService {
   late final Player player;
   late final VideoController controller;
+  bool _initialized = false;
 
   @override
   void initialize() {
+    if (_initialized) return;
     MediaKit.ensureInitialized();
     player = Player();
     controller = VideoController(player);
+    _initialized = true;
   }
 
   @override
   void dispose() {
-    player.dispose();
+    if (_initialized) {
+      player.dispose();
+      _initialized = false;
+    }
   }
 
   @override
@@ -42,6 +48,18 @@ class NativeMediaPlayerService implements MediaPlayerService {
   @override
   void seek(Duration position) {
     player.seek(position);
+  }
+
+  double _volume = 1.0;
+  @override
+  double get volume => _volume;
+
+  @override
+  void setVolume(double volume) {
+    _volume = volume.clamp(0.0, 1.0);
+    if (_initialized) {
+      player.setVolume(_volume * 100.0);
+    }
   }
 
   @override

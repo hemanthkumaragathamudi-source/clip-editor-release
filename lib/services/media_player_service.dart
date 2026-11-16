@@ -9,6 +9,8 @@ abstract class MediaPlayerService {
   void play();
   void pause();
   void seek(Duration position);
+  void setVolume(double volume); // 0.0 to 1.0
+  double get volume;
 
   Stream<Duration> get positionStream;
   Stream<Duration> get durationStream;

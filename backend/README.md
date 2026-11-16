@@ -31,7 +31,7 @@ Minimal FastAPI backend to serve as the local server for Clip Editor.
   - Automatically divides long transcripts into manageable chunks with overlap while preserving original timestamps, before globally deduplicating and ranking final candidates.
   - Ensures robust validation to catch provider errors, malformed outputs, and logical inconsistencies. Use `requested_count` to define the maximum number of candidates returned (between 1 and 20).
   - Keeps the backend stateless. Session history logic remains the responsibility of the client layer.
-  - The Gemini API key can be supplied in the request body or configured through the `GEMINI_API_KEY` environment variable. A request-level key takes priority over the environment variable. Model selection defaults to `gemini-3.5-flash-lite` and can be overridden via `GEMINI_MODEL`. If Gemini returns malformed outputs for chunks, it safely drops malformed candidates and warns with a `notice` in the response rather than fabricating fallback clips.
+  - The Gemini API key can be supplied in the request body or configured through the `GEMINI_API_KEY` environment variable. A request-level key takes priority over the environment variable. Model selection defaults to `gemini-3.5-flash-lite` and can be overridden via `CLIP_EDITOR_GEMINI_MODEL`. If Gemini returns malformed outputs for chunks, it safely drops malformed candidates and warns with a `notice` in the response rather than fabricating fallback clips.
 
 ## Running Tests
 

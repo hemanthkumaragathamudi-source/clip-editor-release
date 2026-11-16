@@ -30,6 +30,15 @@ class MockMediaPlayerService implements MediaPlayerService {
   @override
   void seek(Duration position) {}
 
+  double _volume = 1.0;
+  @override
+  double get volume => _volume;
+
+  @override
+  void setVolume(double volume) {
+    _volume = volume.clamp(0.0, 1.0);
+  }
+
   @override
   Stream<Duration> get positionStream => const Stream.empty();
 

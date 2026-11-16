@@ -16,11 +16,13 @@ import '../services/secure_storage_service.dart';
 class ClipEditorScreen extends StatefulWidget {
   final MediaPlayerService? mediaPlayerService;
   final SecureStorageService? secureStorageService;
+  final BackendService? backendService;
 
   const ClipEditorScreen({
     super.key,
     this.mediaPlayerService,
     this.secureStorageService,
+    this.backendService,
   });
 
   @override
@@ -32,12 +34,15 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   bool _isLoading = false;
   late final MediaPlayerService _mediaPlayerService;
 
-  final BackendService _backendService = BackendService();
+  late final BackendService _backendService;
   final TextEditingController _apiKeyController = TextEditingController();
   final FocusNode _apiKeyFocusNode = FocusNode();
   final TextEditingController _geminiApiKeyController = TextEditingController();
   final FocusNode _geminiApiKeyFocusNode = FocusNode();
   late final SecureStorageService _secureStorageService;
+
+  @visibleForTesting
+  BackendService get backendService => _backendService;
 
   List<TranscriptItem> _transcripts = [];
   final List<ExportedClip> _completedClips = [];
@@ -53,6 +58,7 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   @override
   void initState() {
     super.initState();
+    _backendService = widget.backendService ?? BackendService();
     _mediaPlayerService =
         widget.mediaPlayerService ?? NativeMediaPlayerService();
     _mediaPlayerService.initialize();
@@ -118,7 +124,7 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   }
 
   Future<void> _initBackend() async {
-    await _backendService.startBackend();
+    await _backendService.initBackend();
     if (mounted) {
       setState(() {});
     }
@@ -127,7 +133,9 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   @override
   void dispose() {
     _mediaPlayerService.dispose();
-    _backendService.stopBackend();
+    if (widget.backendService == null) {
+      _backendService.stopBackend();
+    }
     _apiKeyFocusNode.removeListener(_onApiKeyFocusChanged);
     _apiKeyFocusNode.dispose();
     _apiKeyController.dispose();

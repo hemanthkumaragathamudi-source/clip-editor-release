@@ -54,6 +54,7 @@ class MediaAsset {
   final String type; // e.g., 'video', 'audio', 'image'
   final double durationSeconds;
   bool isMissing;
+  List<double>? waveformPeaks;
 
   MediaAsset({
     required this.id,
@@ -61,6 +62,7 @@ class MediaAsset {
     required this.type,
     this.durationSeconds = 0.0,
     this.isMissing = false,
+    this.waveformPeaks,
   });
 
   Map<String, dynamic> toJson() => {
@@ -68,6 +70,7 @@ class MediaAsset {
     'path': path,
     'type': type,
     'durationSeconds': durationSeconds,
+    if (waveformPeaks != null) 'waveformPeaks': waveformPeaks,
   };
 
   factory MediaAsset.fromJson(Map<String, dynamic> json) {
@@ -76,6 +79,9 @@ class MediaAsset {
       path: json['path'] as String,
       type: json['type'] as String,
       durationSeconds: (json['durationSeconds'] as num?)?.toDouble() ?? 0.0,
+      waveformPeaks: (json['waveformPeaks'] as List<dynamic>?)
+          ?.map((e) => (e as num).toDouble())
+          .toList(),
     );
   }
 }
@@ -84,13 +90,29 @@ class TimelineTrack {
   final String id;
   final String type; // 'video', 'audio', 'caption', 'text'
   final List<TimelineClip> clips;
+  bool isMuted;
+  bool isLocked;
+  bool isHidden;
+  double volume;
 
-  TimelineTrack({required this.id, required this.type, required this.clips});
+  TimelineTrack({
+    required this.id,
+    required this.type,
+    required this.clips,
+    this.isMuted = false,
+    this.isLocked = false,
+    this.isHidden = false,
+    this.volume = 1.0,
+  });
 
   Map<String, dynamic> toJson() => {
     'id': id,
     'type': type,
     'clips': clips.map((e) => e.toJson()).toList(),
+    'isMuted': isMuted,
+    'isLocked': isLocked,
+    'isHidden': isHidden,
+    'volume': volume,
   };
 
   factory TimelineTrack.fromJson(Map<String, dynamic> json) {
@@ -102,6 +124,10 @@ class TimelineTrack {
               ?.map((e) => TimelineClip.fromJson(e as Map<String, dynamic>))
               .toList() ??
           [],
+      isMuted: json['isMuted'] as bool? ?? false,
+      isLocked: json['isLocked'] as bool? ?? false,
+      isHidden: json['isHidden'] as bool? ?? false,
+      volume: (json['volume'] as num?)?.toDouble() ?? 1.0,
     );
   }
 }
@@ -112,6 +138,20 @@ class TimelineClip {
   final double sourceStartTime;
   final double sourceDuration;
   final double timelineStartTime;
+
+  // Video / Visual Transform Properties
+  final double posX;
+  final double posY;
+  final double scale;
+  final double rotation;
+  final double opacity;
+  final double playbackSpeed;
+
+  // Audio Properties
+  final double volume;
+  final bool isMuted;
+  final double fadeInSeconds;
+  final double fadeOutSeconds;
 
   // Specific configurations depending on clip type
   final CaptionSegment? captionConfig;
@@ -124,6 +164,16 @@ class TimelineClip {
     this.sourceStartTime = 0.0,
     required this.sourceDuration,
     required this.timelineStartTime,
+    this.posX = 0.0,
+    this.posY = 0.0,
+    this.scale = 1.0,
+    this.rotation = 0.0,
+    this.opacity = 1.0,
+    this.playbackSpeed = 1.0,
+    this.volume = 1.0,
+    this.isMuted = false,
+    this.fadeInSeconds = 0.0,
+    this.fadeOutSeconds = 0.0,
     this.captionConfig,
     this.textConfig,
     this.effectConfig,
@@ -135,6 +185,16 @@ class TimelineClip {
     double? sourceStartTime,
     double? sourceDuration,
     double? timelineStartTime,
+    double? posX,
+    double? posY,
+    double? scale,
+    double? rotation,
+    double? opacity,
+    double? playbackSpeed,
+    double? volume,
+    bool? isMuted,
+    double? fadeInSeconds,
+    double? fadeOutSeconds,
     CaptionSegment? captionConfig,
     TextOverlay? textConfig,
     EffectConfig? effectConfig,
@@ -145,6 +205,16 @@ class TimelineClip {
       sourceStartTime: sourceStartTime ?? this.sourceStartTime,
       sourceDuration: sourceDuration ?? this.sourceDuration,
       timelineStartTime: timelineStartTime ?? this.timelineStartTime,
+      posX: posX ?? this.posX,
+      posY: posY ?? this.posY,
+      scale: scale ?? this.scale,
+      rotation: rotation ?? this.rotation,
+      opacity: opacity ?? this.opacity,
+      playbackSpeed: playbackSpeed ?? this.playbackSpeed,
+      volume: volume ?? this.volume,
+      isMuted: isMuted ?? this.isMuted,
+      fadeInSeconds: fadeInSeconds ?? this.fadeInSeconds,
+      fadeOutSeconds: fadeOutSeconds ?? this.fadeOutSeconds,
       captionConfig: captionConfig ?? this.captionConfig,
       textConfig: textConfig ?? this.textConfig,
       effectConfig: effectConfig ?? this.effectConfig,
@@ -157,6 +227,16 @@ class TimelineClip {
     'sourceStartTime': sourceStartTime,
     'sourceDuration': sourceDuration,
     'timelineStartTime': timelineStartTime,
+    'posX': posX,
+    'posY': posY,
+    'scale': scale,
+    'rotation': rotation,
+    'opacity': opacity,
+    'playbackSpeed': playbackSpeed,
+    'volume': volume,
+    'isMuted': isMuted,
+    'fadeInSeconds': fadeInSeconds,
+    'fadeOutSeconds': fadeOutSeconds,
     'captionConfig': captionConfig?.toJson(),
     'textConfig': textConfig?.toJson(),
     'effectConfig': effectConfig?.toJson(),
@@ -169,6 +249,16 @@ class TimelineClip {
       sourceStartTime: (json['sourceStartTime'] as num?)?.toDouble() ?? 0.0,
       sourceDuration: (json['sourceDuration'] as num?)?.toDouble() ?? 0.0,
       timelineStartTime: (json['timelineStartTime'] as num?)?.toDouble() ?? 0.0,
+      posX: (json['posX'] as num?)?.toDouble() ?? 0.0,
+      posY: (json['posY'] as num?)?.toDouble() ?? 0.0,
+      scale: (json['scale'] as num?)?.toDouble() ?? 1.0,
+      rotation: (json['rotation'] as num?)?.toDouble() ?? 0.0,
+      opacity: (json['opacity'] as num?)?.toDouble() ?? 1.0,
+      playbackSpeed: (json['playbackSpeed'] as num?)?.toDouble() ?? 1.0,
+      volume: (json['volume'] as num?)?.toDouble() ?? 1.0,
+      isMuted: json['isMuted'] as bool? ?? false,
+      fadeInSeconds: (json['fadeInSeconds'] as num?)?.toDouble() ?? 0.0,
+      fadeOutSeconds: (json['fadeOutSeconds'] as num?)?.toDouble() ?? 0.0,
       captionConfig: json['captionConfig'] != null
           ? CaptionSegment.fromJson(
               json['captionConfig'] as Map<String, dynamic>,
@@ -217,6 +307,7 @@ class TextOverlay {
   final String colorHex;
   final double xPos;
   final double yPos;
+  final String alignment; // 'left', 'center', 'right'
 
   TextOverlay({
     required this.text,
@@ -225,7 +316,28 @@ class TextOverlay {
     this.colorHex = '#FFFFFF',
     this.xPos = 0.5, // Center default
     this.yPos = 0.5,
+    this.alignment = 'center',
   });
+
+  TextOverlay copyWith({
+    String? text,
+    String? fontFamily,
+    double? fontSize,
+    String? colorHex,
+    double? xPos,
+    double? yPos,
+    String? alignment,
+  }) {
+    return TextOverlay(
+      text: text ?? this.text,
+      fontFamily: fontFamily ?? this.fontFamily,
+      fontSize: fontSize ?? this.fontSize,
+      colorHex: colorHex ?? this.colorHex,
+      xPos: xPos ?? this.xPos,
+      yPos: yPos ?? this.yPos,
+      alignment: alignment ?? this.alignment,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'text': text,
@@ -234,6 +346,7 @@ class TextOverlay {
     'colorHex': colorHex,
     'xPos': xPos,
     'yPos': yPos,
+    'alignment': alignment,
   };
 
   factory TextOverlay.fromJson(Map<String, dynamic> json) {
@@ -244,6 +357,7 @@ class TextOverlay {
       colorHex: json['colorHex'] as String? ?? '#FFFFFF',
       xPos: (json['xPos'] as num?)?.toDouble() ?? 0.5,
       yPos: (json['yPos'] as num?)?.toDouble() ?? 0.5,
+      alignment: json['alignment'] as String? ?? 'center',
     );
   }
 }

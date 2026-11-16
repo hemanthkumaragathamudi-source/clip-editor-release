@@ -20,6 +20,14 @@ from pydantic import BaseModel, Field
 from google import genai
 from google.genai import types
 
+from timeline_renderer import (
+    TimelineRenderRequest,
+    RenderJobStatus,
+    RenderJobManager,
+    validate_project_and_output,
+    build_ffmpeg_command,
+)
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_GEMINI_TIMEOUT_MS = 120_000
@@ -858,6 +866,47 @@ def export_clips(request: ExportClipRequest):
             ))
 
     return ExportClipResponse(results=results)
+
+
+@app.post("/render-timeline", response_model=RenderJobStatus)
+def render_timeline(request: TimelineRenderRequest):
+    check_ffmpeg()
+    try:
+        validate_project_and_output(request)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    temp_dir = tempfile.gettempdir()
+    try:
+        cmd, duration, temp_files = build_ffmpeg_command(request, temp_dir)
+    except Exception as e:
+        logger.exception("Failed to build timeline render command: %s", e)
+        raise HTTPException(status_code=400, detail=f"Failed to build render command: {str(e)}")
+
+    job_manager = RenderJobManager()
+    job = job_manager.create_job(request.output_path, duration, temp_files)
+    job_manager.start_render_job(job, cmd)
+
+    return job.to_status()
+
+
+@app.get("/render-timeline/{job_id}", response_model=RenderJobStatus)
+def get_render_job_status(job_id: str):
+    job_manager = RenderJobManager()
+    job = job_manager.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Render job '{job_id}' not found.")
+    return job.to_status()
+
+
+@app.post("/render-timeline/{job_id}/cancel", response_model=RenderJobStatus)
+def cancel_render_job(job_id: str):
+    job_manager = RenderJobManager()
+    job = job_manager.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Render job '{job_id}' not found.")
+    job.cancel()
+    return job.to_status()
 
 
 if __name__ == "__main__":

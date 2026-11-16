@@ -1,0 +1,650 @@
+import 'package:flutter/material.dart';
+import '../controllers/timeline_controller.dart';
+import '../models/project_models.dart';
+
+class PropertiesPanel extends StatefulWidget {
+  final TimelineController controller;
+
+  const PropertiesPanel({super.key, required this.controller});
+
+  @override
+  State<PropertiesPanel> createState() => _PropertiesPanelState();
+}
+
+class _PropertiesPanelState extends State<PropertiesPanel> {
+  // Local controllers for text editing to avoid focus/cursor jump issues
+  TextEditingController? _textOverlayController;
+  TextEditingController? _captionTextController;
+  TextEditingController? _projectNameController;
+  String? _lastTrackedClipId;
+
+  @override
+  void dispose() {
+    _textOverlayController?.dispose();
+    _captionTextController?.dispose();
+    _projectNameController?.dispose();
+    super.dispose();
+  }
+
+  void _syncControllers(TimelineClip? selectedClip, EditorProject? project) {
+    if (selectedClip != null && selectedClip.id != _lastTrackedClipId) {
+      _lastTrackedClipId = selectedClip.id;
+      _textOverlayController?.dispose();
+      _textOverlayController = TextEditingController(
+        text: selectedClip.textConfig?.text ?? '',
+      );
+      _captionTextController?.dispose();
+      _captionTextController = TextEditingController(
+        text: selectedClip.captionConfig?.text ?? '',
+      );
+    } else if (selectedClip == null) {
+      _lastTrackedClipId = null;
+    }
+
+    if (project != null && _projectNameController == null) {
+      _projectNameController = TextEditingController(text: project.name);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final project = widget.controller.project;
+        final selectedClip = widget.controller.getSelectedClip();
+        final selectedTrack = widget.controller.getTrackForSelectedClip();
+
+        _syncControllers(selectedClip, project);
+
+        return Material(
+          color: Colors.grey[200],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                color: Colors.grey[300],
+                child: Row(
+                  children: [
+                    const Icon(Icons.tune, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        selectedClip == null
+                            ? 'Project Settings'
+                            : 'Properties: ${selectedTrack?.type.toUpperCase() ?? "CLIP"}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(12),
+                  child: selectedClip == null
+                      ? _buildProjectSettings(project)
+                      : _buildClipInspector(selectedClip, selectedTrack!),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildProjectSettings(EditorProject? project) {
+    if (project == null) {
+      return const Center(child: Text('No project loaded'));
+    }
+
+    double totalDuration = 0.0;
+    for (final track in project.tracks) {
+      for (final clip in track.clips) {
+        final end = clip.timelineStartTime + clip.sourceDuration;
+        if (end > totalDuration) totalDuration = end;
+      }
+    }
+
+    final videoTracks = project.tracks.where((t) => t.type == 'video').length;
+    final audioTracks = project.tracks.where((t) => t.type == 'audio').length;
+    final otherTracks = project.tracks.length - videoTracks - audioTracks;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildSectionHeader('Project Overview'),
+        TextField(
+          controller: _projectNameController,
+          decoration: const InputDecoration(
+            labelText: 'Project Name',
+            isDense: true,
+            border: OutlineInputBorder(),
+          ),
+          onSubmitted: (value) {
+            if (value.trim().isNotEmpty) {
+              widget.controller.updateProjectName(value.trim());
+            }
+          },
+        ),
+        const SizedBox(height: 12),
+        _buildPropertyRow('Format Version', 'v${project.formatVersion}'),
+        _buildPropertyRow(
+          'Total Duration',
+          '${totalDuration.toStringAsFixed(2)}s',
+        ),
+        _buildPropertyRow('Media Assets', '${project.mediaAssets.length}'),
+        _buildPropertyRow(
+          'Tracks',
+          '${project.tracks.length} ($videoTracks video, $audioTracks audio, $otherTracks other)',
+        ),
+        const SizedBox(height: 16),
+        _buildSectionHeader('Export Configuration'),
+        _buildPropertyRow(
+          'Resolution',
+          '${project.exportSettings?.resolutionWidth ?? 1920} x ${project.exportSettings?.resolutionHeight ?? 1080}',
+        ),
+        _buildPropertyRow(
+          'Framerate',
+          '${project.exportSettings?.fps ?? 30} fps',
+        ),
+        _buildPropertyRow(
+          'Format',
+          project.exportSettings?.format.toUpperCase() ?? 'MP4',
+        ),
+      ],
+    );
+  }
+
+  Widget _buildClipInspector(TimelineClip clip, TimelineTrack track) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (track.isLocked)
+          Container(
+            padding: const EdgeInsets.all(8),
+            margin: const EdgeInsets.only(bottom: 12),
+            decoration: BoxDecoration(
+              color: Colors.amber[100],
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(color: Colors.amber),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.lock, size: 16, color: Colors.orange),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Track is locked. Properties are read-only.',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.orange,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+        if (track.type == 'video')
+          ..._buildVideoClipFields(clip, track)
+        else if (track.type == 'audio')
+          ..._buildAudioClipFields(clip, track)
+        else if (track.type == 'caption' || clip.captionConfig != null)
+          ..._buildCaptionClipFields(clip, track)
+        else if (track.type == 'text' || clip.textConfig != null)
+          ..._buildTextClipFields(clip, track)
+        else
+          ..._buildGenericClipFields(clip, track),
+      ],
+    );
+  }
+
+  List<Widget> _buildVideoClipFields(TimelineClip clip, TimelineTrack track) {
+    final startTime = clip.timelineStartTime;
+    final duration = clip.sourceDuration;
+    final endTime = startTime + duration;
+    final sourceIn = clip.sourceStartTime;
+    final sourceOut = sourceIn + duration;
+
+    return [
+      _buildSectionHeader('Timing & Bounds'),
+      _buildPropertyRow('Start Time', '${startTime.toStringAsFixed(2)}s'),
+      _buildPropertyRow('End Time', '${endTime.toStringAsFixed(2)}s'),
+      _buildPropertyRow('Duration', '${duration.toStringAsFixed(2)}s'),
+      _buildPropertyRow('Source In', '${sourceIn.toStringAsFixed(2)}s'),
+      _buildPropertyRow('Source Out', '${sourceOut.toStringAsFixed(2)}s'),
+      const SizedBox(height: 12),
+      _buildSectionHeader('Transform'),
+      _buildSliderRow(
+        'Position X',
+        clip.posX,
+        -1.0,
+        1.0,
+        track.isLocked,
+        (val) => widget.controller.updateClipProperties(clip.copyWith(posX: val)),
+      ),
+      _buildSliderRow(
+        'Position Y',
+        clip.posY,
+        -1.0,
+        1.0,
+        track.isLocked,
+        (val) => widget.controller.updateClipProperties(clip.copyWith(posY: val)),
+      ),
+      _buildSliderRow(
+        'Scale',
+        clip.scale,
+        0.1,
+        3.0,
+        track.isLocked,
+        (val) => widget.controller.updateClipProperties(clip.copyWith(scale: val)),
+      ),
+      _buildSliderRow(
+        'Rotation',
+        clip.rotation,
+        -180.0,
+        180.0,
+        track.isLocked,
+        (val) => widget.controller.updateClipProperties(clip.copyWith(rotation: val)),
+      ),
+      _buildSliderRow(
+        'Opacity',
+        clip.opacity,
+        0.0,
+        1.0,
+        track.isLocked,
+        (val) => widget.controller.updateClipProperties(clip.copyWith(opacity: val)),
+      ),
+      const SizedBox(height: 12),
+      _buildSectionHeader('Playback & Audio'),
+      _buildSliderRow(
+        'Speed',
+        clip.playbackSpeed,
+        0.25,
+        2.0,
+        track.isLocked,
+        (val) => widget.controller.updateClipProperties(
+          clip.copyWith(playbackSpeed: val),
+        ),
+      ),
+      _buildSliderRow(
+        'Volume',
+        clip.volume,
+        0.0,
+        1.0,
+        track.isLocked,
+        (val) => widget.controller.updateClipProperties(clip.copyWith(volume: val)),
+      ),
+    ];
+  }
+
+  List<Widget> _buildAudioClipFields(TimelineClip clip, TimelineTrack track) {
+    return [
+      _buildSectionHeader('Audio Timing'),
+      _buildPropertyRow(
+        'Start Time',
+        '${clip.timelineStartTime.toStringAsFixed(2)}s',
+      ),
+      _buildPropertyRow(
+        'Duration',
+        '${clip.sourceDuration.toStringAsFixed(2)}s',
+      ),
+      _buildPropertyRow(
+        'Source In',
+        '${clip.sourceStartTime.toStringAsFixed(2)}s',
+      ),
+      const SizedBox(height: 12),
+      _buildSectionHeader('Audio Controls'),
+      _buildSliderRow(
+        'Volume',
+        clip.volume,
+        0.0,
+        1.0,
+        track.isLocked,
+        (val) => widget.controller.updateClipProperties(clip.copyWith(volume: val)),
+      ),
+      SwitchListTile(
+        title: const Text('Mute', style: TextStyle(fontSize: 12)),
+        value: clip.isMuted,
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        onChanged: track.isLocked
+            ? null
+            : (val) => widget.controller.updateClipProperties(
+                clip.copyWith(isMuted: val),
+              ),
+      ),
+      _buildSliderRow(
+        'Fade In',
+        clip.fadeInSeconds,
+        0.0,
+        5.0,
+        track.isLocked,
+        (val) => widget.controller.updateClipProperties(
+          clip.copyWith(fadeInSeconds: val),
+        ),
+      ),
+      _buildSliderRow(
+        'Fade Out',
+        clip.fadeOutSeconds,
+        0.0,
+        5.0,
+        track.isLocked,
+        (val) => widget.controller.updateClipProperties(
+          clip.copyWith(fadeOutSeconds: val),
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _buildCaptionClipFields(TimelineClip clip, TimelineTrack track) {
+    final captionConfig =
+        clip.captionConfig ?? CaptionSegment(text: '', startOffset: 0.0, duration: clip.sourceDuration);
+    final startTime = clip.timelineStartTime;
+    final duration = clip.sourceDuration;
+    final endTime = startTime + duration;
+
+    return [
+      _buildSectionHeader('Caption Content'),
+      TextField(
+        controller: _captionTextController,
+        enabled: !track.isLocked,
+        maxLines: 2,
+        decoration: const InputDecoration(
+          isDense: true,
+          border: OutlineInputBorder(),
+          hintText: 'Enter caption text',
+        ),
+        onChanged: (val) {
+          widget.controller.updateClipProperties(
+            clip.copyWith(
+              captionConfig: CaptionSegment(
+                text: val,
+                startOffset: captionConfig.startOffset,
+                duration: duration,
+              ),
+            ),
+          );
+        },
+      ),
+      const SizedBox(height: 12),
+      _buildSectionHeader('Caption Timing'),
+      _buildPropertyRow('Start Time', '${startTime.toStringAsFixed(2)}s'),
+      _buildPropertyRow('End Time', '${endTime.toStringAsFixed(2)}s'),
+      _buildPropertyRow('Duration', '${duration.toStringAsFixed(2)}s'),
+      const SizedBox(height: 8),
+      _buildSliderRow(
+        'Start Time',
+        startTime,
+        0.0,
+        (startTime + 60.0).clamp(60.0, double.infinity),
+        track.isLocked,
+        (val) => widget.controller.updateClipProperties(
+          clip.copyWith(timelineStartTime: val),
+        ),
+      ),
+      _buildSliderRow(
+        'Duration',
+        duration,
+        0.2,
+        30.0,
+        track.isLocked,
+        (val) => widget.controller.updateClipProperties(
+          clip.copyWith(
+            sourceDuration: val,
+            captionConfig: CaptionSegment(
+              text: captionConfig.text,
+              startOffset: captionConfig.startOffset,
+              duration: val,
+            ),
+          ),
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _buildTextClipFields(TimelineClip clip, TimelineTrack track) {
+    final textConfig = clip.textConfig ?? TextOverlay(text: 'Text');
+
+    return [
+      _buildSectionHeader('Text Content'),
+      TextField(
+        controller: _textOverlayController,
+        enabled: !track.isLocked,
+        maxLines: 2,
+        decoration: const InputDecoration(
+          isDense: true,
+          border: OutlineInputBorder(),
+          hintText: 'Enter overlay text',
+        ),
+        onChanged: (val) {
+          widget.controller.updateClipProperties(
+            clip.copyWith(textConfig: textConfig.copyWith(text: val)),
+          );
+        },
+      ),
+      const SizedBox(height: 12),
+      _buildSectionHeader('Typography & Style'),
+      DropdownButtonFormField<String>(
+        isExpanded: true,
+        initialValue: textConfig.fontFamily,
+        decoration: const InputDecoration(
+          labelText: 'Font Family',
+          isDense: true,
+          border: OutlineInputBorder(),
+        ),
+        items: const [
+          DropdownMenuItem(value: 'Arial', child: Text('Arial')),
+          DropdownMenuItem(value: 'Roboto', child: Text('Roboto')),
+          DropdownMenuItem(value: 'Courier', child: Text('Courier')),
+          DropdownMenuItem(value: 'Helvetica', child: Text('Helvetica')),
+          DropdownMenuItem(
+            value: 'Times New Roman',
+            child: Text('Times New Roman'),
+          ),
+        ],
+        onChanged: track.isLocked
+            ? null
+            : (val) {
+                if (val != null) {
+                  widget.controller.updateClipProperties(
+                    clip.copyWith(
+                      textConfig: textConfig.copyWith(fontFamily: val),
+                    ),
+                  );
+                }
+              },
+      ),
+      const SizedBox(height: 8),
+      _buildSliderRow(
+        'Font Size',
+        textConfig.fontSize,
+        12.0,
+        72.0,
+        track.isLocked,
+        (val) => widget.controller.updateClipProperties(
+          clip.copyWith(textConfig: textConfig.copyWith(fontSize: val)),
+        ),
+      ),
+      const SizedBox(height: 8),
+      _buildPropertyRow('Color Hex', textConfig.colorHex),
+      const SizedBox(height: 8),
+      DropdownButtonFormField<String>(
+        isExpanded: true,
+        initialValue: textConfig.alignment,
+        decoration: const InputDecoration(
+          labelText: 'Alignment',
+          isDense: true,
+          border: OutlineInputBorder(),
+        ),
+        items: const [
+          DropdownMenuItem(value: 'left', child: Text('Left')),
+          DropdownMenuItem(value: 'center', child: Text('Center')),
+          DropdownMenuItem(value: 'right', child: Text('Right')),
+        ],
+        onChanged: track.isLocked
+            ? null
+            : (val) {
+                if (val != null) {
+                  widget.controller.updateClipProperties(
+                    clip.copyWith(
+                      textConfig: textConfig.copyWith(alignment: val),
+                    ),
+                  );
+                }
+              },
+      ),
+      const SizedBox(height: 8),
+      _buildSliderRow(
+        'Position X',
+        textConfig.xPos,
+        0.0,
+        1.0,
+        track.isLocked,
+        (val) => widget.controller.updateClipProperties(
+          clip.copyWith(textConfig: textConfig.copyWith(xPos: val)),
+        ),
+      ),
+      _buildSliderRow(
+        'Position Y',
+        textConfig.yPos,
+        0.0,
+        1.0,
+        track.isLocked,
+        (val) => widget.controller.updateClipProperties(
+          clip.copyWith(textConfig: textConfig.copyWith(yPos: val)),
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _buildGenericClipFields(
+    TimelineClip clip,
+    TimelineTrack track,
+  ) {
+    return [
+      _buildSectionHeader('Clip Information'),
+      _buildPropertyRow('Clip ID', clip.id),
+      _buildPropertyRow('Track', track.type.toUpperCase()),
+      _buildPropertyRow(
+        'Timeline Start',
+        '${clip.timelineStartTime.toStringAsFixed(2)}s',
+      ),
+      _buildPropertyRow(
+        'Duration',
+        '${clip.sourceDuration.toStringAsFixed(2)}s',
+      ),
+      _buildPropertyRow(
+        'Source Start',
+        '${clip.sourceStartTime.toStringAsFixed(2)}s',
+      ),
+    ];
+  }
+
+  Widget _buildSectionHeader(String title) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: const TextStyle(
+              fontWeight: FontWeight.bold,
+              fontSize: 12,
+              color: Colors.black87,
+            ),
+          ),
+          const Divider(height: 4),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPropertyRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2.0),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Expanded(
+            flex: 2,
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 11, color: Colors.black54),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            flex: 3,
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSliderRow(
+    String label,
+    double value,
+    double min,
+    double max,
+    bool isLocked,
+    ValueChanged<double> onChanged,
+  ) {
+    final clampedVal = value.clamp(min, max);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(fontSize: 11, color: Colors.black54),
+              ),
+              Text(
+                clampedVal.toStringAsFixed(2),
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 2,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+            ),
+            child: Slider(
+              value: clampedVal,
+              min: min,
+              max: max,
+              onChanged: isLocked ? null : onChanged,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
