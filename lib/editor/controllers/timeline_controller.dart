@@ -179,10 +179,13 @@ class TimelineController extends ChangeNotifier {
     final track = getTrackForSelectedClip();
 
     if (selectedClip != null && track != null && !track.isLocked) {
-      // Ensure playhead is within clip bounds
-      if (_playheadPosition > selectedClip.timelineStartTime &&
-          _playheadPosition <
-              (selectedClip.timelineStartTime + selectedClip.sourceDuration)) {
+      final speed = selectedClip.playbackSpeed > 0 ? selectedClip.playbackSpeed : 1.0;
+      final minDeltaTimeline = 0.05 / speed;
+      final minSplit = selectedClip.timelineStartTime + minDeltaTimeline;
+      final maxSplit = selectedClip.timelineStartTime + selectedClip.timelineDuration - minDeltaTimeline;
+
+      // Ensure playhead is strictly within valid clip boundaries
+      if (_playheadPosition >= minSplit && _playheadPosition <= maxSplit) {
         final command = SplitClipCommand(
           track: track,
           originalClip: selectedClip,
@@ -270,13 +273,13 @@ class TimelineController extends ChangeNotifier {
     String? excludeClipId,
   }) {
     final start = candidateStartTime ?? clip.timelineStartTime;
-    final duration = candidateDuration ?? clip.sourceDuration;
+    final duration = candidateDuration ?? clip.timelineDuration;
     final end = start + duration;
 
     for (final existing in track.clips) {
       if (existing.id == (excludeClipId ?? clip.id)) continue;
       final existingStart = existing.timelineStartTime;
-      final existingEnd = existing.timelineStartTime + existing.sourceDuration;
+      final existingEnd = existing.timelineStartTime + existing.timelineDuration;
 
       if (start < existingEnd - 0.001 && end > existingStart + 0.001) {
         return true;
@@ -306,7 +309,7 @@ class TimelineController extends ChangeNotifier {
           targetTrack,
           clip,
           candidateStartTime: effectiveStartTime,
-          candidateDuration: clip.sourceDuration,
+          candidateDuration: clip.timelineDuration,
           excludeClipId: clip.id,
         )) {
       return false;
@@ -391,7 +394,7 @@ class TimelineController extends ChangeNotifier {
     double maxDuration = 0.0;
     for (var track in _project!.tracks) {
       for (var clip in track.clips) {
-        final end = clip.timelineStartTime + clip.sourceDuration;
+        final end = clip.timelineStartTime + clip.timelineDuration;
         if (end > maxDuration) {
           maxDuration = end;
         }
@@ -439,7 +442,7 @@ class TimelineController extends ChangeNotifier {
         // Skip checking snap to the clip being dragged itself to avoid weird snapping to itself
         // (Handled by caller using new drag clip values which won't match existing clip bounds anyway)
         checkSnap(clip.timelineStartTime);
-        checkSnap(clip.timelineStartTime + clip.sourceDuration);
+        checkSnap(clip.timelineStartTime + clip.timelineDuration);
       }
     }
 

@@ -110,7 +110,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
     double totalDuration = 0.0;
     for (final track in project.tracks) {
       for (final clip in track.clips) {
-        final end = clip.timelineStartTime + clip.sourceDuration;
+        final end = clip.timelineEndTime;
         if (end > totalDuration) totalDuration = end;
       }
     }
@@ -212,16 +212,18 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
 
   List<Widget> _buildVideoClipFields(TimelineClip clip, TimelineTrack track) {
     final startTime = clip.timelineStartTime;
-    final duration = clip.sourceDuration;
-    final endTime = startTime + duration;
+    final timelineDuration = clip.timelineDuration;
+    final endTime = clip.timelineEndTime;
     final sourceIn = clip.sourceStartTime;
-    final sourceOut = sourceIn + duration;
+    final sourceDuration = clip.sourceDuration;
+    final sourceOut = sourceIn + sourceDuration;
 
     return [
       _buildSectionHeader('Timing & Bounds'),
       _buildPropertyRow('Start Time', '${startTime.toStringAsFixed(2)}s'),
       _buildPropertyRow('End Time', '${endTime.toStringAsFixed(2)}s'),
-      _buildPropertyRow('Duration', '${duration.toStringAsFixed(2)}s'),
+      _buildPropertyRow('Timeline Duration', '${timelineDuration.toStringAsFixed(2)}s'),
+      _buildPropertyRow('Source Duration', '${sourceDuration.toStringAsFixed(2)}s'),
       _buildPropertyRow('Source In', '${sourceIn.toStringAsFixed(2)}s'),
       _buildPropertyRow('Source Out', '${sourceOut.toStringAsFixed(2)}s'),
       const SizedBox(height: 12),
@@ -298,7 +300,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
       ),
       _buildPropertyRow(
         'Duration',
-        '${clip.sourceDuration.toStringAsFixed(2)}s',
+        '${clip.timelineDuration.toStringAsFixed(2)}s',
       ),
       _buildPropertyRow(
         'Source In',
@@ -352,8 +354,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
     final captionConfig =
         clip.captionConfig ?? CaptionSegment(text: '', startOffset: 0.0, duration: clip.sourceDuration);
     final startTime = clip.timelineStartTime;
-    final duration = clip.sourceDuration;
-    final endTime = startTime + duration;
+    final duration = clip.timelineDuration;
+    final endTime = clip.timelineEndTime;
 
     return [
       _buildSectionHeader('Caption Content'),
@@ -543,7 +545,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
       ),
       _buildPropertyRow(
         'Duration',
-        '${clip.sourceDuration.toStringAsFixed(2)}s',
+        '${clip.timelineDuration.toStringAsFixed(2)}s',
       ),
       _buildPropertyRow(
         'Source Start',

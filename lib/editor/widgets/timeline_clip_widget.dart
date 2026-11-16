@@ -79,7 +79,7 @@ class TimelineClipWidget extends StatelessWidget {
     final double effectivePixels = pixelsPerSecond * zoomLevel;
     final double left =
         (clip.timelineStartTime * effectivePixels) - scrollOffset;
-    final double width = (clip.sourceDuration * effectivePixels).clamp(
+    final double width = (clip.timelineDuration * effectivePixels).clamp(
       0.0,
       double.infinity,
     );
@@ -162,10 +162,12 @@ class TimelineClipWidget extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(horizontal: 4.0),
                           child: Text(
                             clip.textConfig != null
-                                ? 'Text: "${clip.textConfig!.text}" (${clip.sourceDuration.toStringAsFixed(2)}s)'
+                                ? 'Text: "${clip.textConfig!.text}" (${clip.timelineDuration.toStringAsFixed(2)}s)'
                                 : (clip.captionConfig != null
-                                    ? 'CC: "${clip.captionConfig!.text}" (${clip.sourceDuration.toStringAsFixed(2)}s)'
-                                    : 'Clip: ${clip.sourceDuration.toStringAsFixed(2)}s'),
+                                    ? 'CC: "${clip.captionConfig!.text}" (${clip.timelineDuration.toStringAsFixed(2)}s)'
+                                    : (clip.playbackSpeed != 1.0
+                                        ? 'Clip: ${clip.timelineDuration.toStringAsFixed(2)}s (${clip.playbackSpeed.toStringAsFixed(2)}x)'
+                                        : 'Clip: ${clip.timelineDuration.toStringAsFixed(2)}s')),
                             style: TextStyle(
                               color: Colors.white,
                               fontSize: 10,

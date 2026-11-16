@@ -1054,7 +1054,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
       if (track.type != 'text' || track.isHidden) continue;
       for (final clip in track.clips) {
         final start = clip.timelineStartTime;
-        final end = start + clip.sourceDuration;
+        final end = clip.timelineEndTime;
         if (playhead >= start && playhead < end) {
           final textConfig = clip.textConfig;
           if (textConfig != null && textConfig.text.trim().isNotEmpty) {
@@ -1109,7 +1109,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
       if (track.type != 'caption' || track.isHidden) continue;
       for (final clip in track.clips) {
         final start = clip.timelineStartTime;
-        final end = start + clip.sourceDuration;
+        final end = clip.timelineEndTime;
         if (playhead >= start && playhead < end) {
           final captionConfig = clip.captionConfig;
           if (captionConfig != null && captionConfig.text.trim().isNotEmpty) {

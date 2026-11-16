@@ -42,15 +42,21 @@ class SplitClipCommand extends TimelineCommand {
   late final TimelineClip _leftClip;
   late final TimelineClip _rightClip;
 
+  TimelineClip get leftClip => _leftClip;
+  TimelineClip get rightClip => _rightClip;
+
   SplitClipCommand({
     required this.track,
     required this.originalClip,
     required this.splitTimeInTimeline,
   }) {
-    // Calculate the point of split in the source media
-    final double offset = splitTimeInTimeline - originalClip.timelineStartTime;
-    final double newLeftDuration = offset;
-    final double newRightDuration = originalClip.sourceDuration - offset;
+    final speed = originalClip.playbackSpeed > 0 ? originalClip.playbackSpeed : 1.0;
+    // Calculate the point of split in the source media factoring in playbackSpeed:
+    // sourceOffset = timelineOffset * playbackSpeed
+    final double timelineOffset = splitTimeInTimeline - originalClip.timelineStartTime;
+    final double sourceOffset = (timelineOffset * speed).clamp(0.0, originalClip.sourceDuration);
+    final double newLeftDuration = sourceOffset;
+    final double newRightDuration = originalClip.sourceDuration - sourceOffset;
 
     final newId = const Uuid().v4();
 
@@ -58,7 +64,7 @@ class SplitClipCommand extends TimelineCommand {
 
     _rightClip = originalClip.copyWith(
       id: newId,
-      sourceStartTime: originalClip.sourceStartTime + offset,
+      sourceStartTime: originalClip.sourceStartTime + sourceOffset,
       sourceDuration: newRightDuration,
       timelineStartTime: splitTimeInTimeline,
     );
@@ -76,13 +82,20 @@ class SplitClipCommand extends TimelineCommand {
 
   @override
   void undo() {
+    // Locate the insertion index based on _leftClip if present, otherwise default to track.clips.length
     final leftIndex = track.clips.indexWhere((c) => c.id == _leftClip.id);
-    if (leftIndex != -1) {
-      track.clips.removeAt(leftIndex); // Remove left
-      // _rightClip is at the same index now
-      track.clips.removeAt(leftIndex); // Remove right
-      track.clips.insert(leftIndex, originalClip);
-    }
+    final rightIndex = track.clips.indexWhere((c) => c.id == _rightClip.id);
+
+    // Safely remove specifically _leftClip and _rightClip by unique ID,
+    // guaranteeing unrelated clips on the track are never deleted even if clips were reordered.
+    track.clips.removeWhere((c) => c.id == _leftClip.id);
+    track.clips.removeWhere((c) => c.id == _rightClip.id);
+
+    final targetIndex = leftIndex != -1
+        ? leftIndex.clamp(0, track.clips.length)
+        : (rightIndex != -1 ? rightIndex.clamp(0, track.clips.length) : track.clips.length);
+
+    track.clips.insert(targetIndex, originalClip);
   }
 }
 
@@ -171,7 +184,7 @@ class DuplicateClipCommand extends TimelineCommand {
     _duplicatedClip = originalClip.copyWith(
       id: const Uuid().v4(),
       timelineStartTime:
-          originalClip.timelineStartTime + originalClip.sourceDuration,
+          originalClip.timelineStartTime + originalClip.timelineDuration,
     );
   }
 

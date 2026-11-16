@@ -125,15 +125,20 @@ class TimelineTrackWidget extends StatelessWidget {
                       }
                     },
                     onTrimStartBegin: () {
-                      if (isSelected && !track.isLocked) {
+                      if (!track.isLocked) {
+                        if (!isSelected) {
+                          controller.selectClip(clip.id);
+                        }
                         controller.startClipDrag(clip);
                       }
                     },
                     onTrimStart: (deltaSeconds) {
-                      if (isSelected &&
-                          controller.dragCurrentClip != null &&
-                          !track.isLocked) {
+                      if (!track.isLocked &&
+                          controller.dragCurrentClip != null) {
                         final current = controller.dragCurrentClip!;
+                        final speed = current.playbackSpeed > 0
+                            ? current.playbackSpeed
+                            : 1.0;
                         double newStart =
                             current.timelineStartTime + deltaSeconds;
 
@@ -142,21 +147,26 @@ class TimelineTrackWidget extends StatelessWidget {
                         double actualDelta =
                             newStart - current.timelineStartTime;
 
-                        final minDelta =
+                        final minTimelineDelta =
                             (-current.timelineStartTime >
-                                    -current.sourceStartTime)
+                                    -current.sourceStartTime / speed)
                                 ? -current.timelineStartTime
-                                : -current.sourceStartTime;
-                        final maxDelta = current.sourceDuration - 0.1;
+                                : -current.sourceStartTime / speed;
+                        final maxTimelineDelta =
+                            (current.sourceDuration - 0.1) / speed;
 
-                        if (minDelta <= maxDelta) {
-                          actualDelta = actualDelta.clamp(minDelta, maxDelta);
+                        if (minTimelineDelta <= maxTimelineDelta) {
+                          actualDelta = actualDelta.clamp(
+                            minTimelineDelta,
+                            maxTimelineDelta,
+                          );
                           final finalStart =
                               current.timelineStartTime + actualDelta;
+                          final sourceDelta = actualDelta * speed;
                           final newSourceStart =
-                              current.sourceStartTime + actualDelta;
+                              current.sourceStartTime + sourceDelta;
                           final newDuration =
-                              current.sourceDuration - actualDelta;
+                              current.sourceDuration - sourceDelta;
 
                           if (finalStart >= 0 &&
                               newSourceStart >= 0 &&
@@ -173,47 +183,57 @@ class TimelineTrackWidget extends StatelessWidget {
                       }
                     },
                     onTrimStartEnd: () {
-                      if (isSelected && !track.isLocked) {
+                      if (!track.isLocked &&
+                          controller.dragCurrentClip != null) {
                         controller.endClipDrag(track);
                       }
                     },
                     onTrimEndBegin: () {
-                      if (isSelected && !track.isLocked) {
+                      if (!track.isLocked) {
+                        if (!isSelected) {
+                          controller.selectClip(clip.id);
+                        }
                         controller.startClipDrag(clip);
                       }
                     },
                     onTrimEnd: (deltaSeconds) {
-                      if (isSelected &&
-                          controller.dragCurrentClip != null &&
-                          !track.isLocked) {
+                      if (!track.isLocked &&
+                          controller.dragCurrentClip != null) {
                         final current = controller.dragCurrentClip!;
-                        final maxSourceDuration = controller
-                            .getMaxSourceDuration(current);
+                        final speed = current.playbackSpeed > 0
+                            ? current.playbackSpeed
+                            : 1.0;
+                        final maxSourceDuration =
+                            controller.getMaxSourceDuration(current);
 
                         double endTarget =
                             current.timelineStartTime +
-                            current.sourceDuration +
+                            current.timelineDuration +
                             deltaSeconds;
                         endTarget = controller.snapToPlayheadOrClips(endTarget);
 
-                        double newDuration =
+                        double newTimelineDuration =
                             endTarget - current.timelineStartTime;
-                        final maxAllowedDuration =
+                        final maxAllowedSourceDuration =
                             maxSourceDuration - current.sourceStartTime;
+                        final maxAllowedTimelineDuration =
+                            maxAllowedSourceDuration / speed;
 
-                        if (maxAllowedDuration >= 0.1) {
-                          newDuration = newDuration.clamp(
-                            0.1,
-                            maxAllowedDuration,
+                        if (maxAllowedTimelineDuration >= 0.1 / speed) {
+                          newTimelineDuration = newTimelineDuration.clamp(
+                            0.1 / speed,
+                            maxAllowedTimelineDuration,
                           );
+                          final newSourceDuration = newTimelineDuration * speed;
                           controller.updateClipDrag(
-                            current.copyWith(sourceDuration: newDuration),
+                            current.copyWith(sourceDuration: newSourceDuration),
                           );
                         }
                       }
                     },
                     onTrimEndEnd: () {
-                      if (isSelected && !track.isLocked) {
+                      if (!track.isLocked &&
+                          controller.dragCurrentClip != null) {
                         controller.endClipDrag(track);
                       }
                     },

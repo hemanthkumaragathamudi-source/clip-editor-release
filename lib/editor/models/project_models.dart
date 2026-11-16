@@ -179,6 +179,18 @@ class TimelineClip {
     this.effectConfig,
   });
 
+  /// The effective duration of this clip on the timeline, taking into account [playbackSpeed].
+  ///
+  /// Mathematical definition: `timelineDuration = sourceDuration / playbackSpeed`.
+  /// When [playbackSpeed] <= 0, falls back safely to [sourceDuration].
+  double get timelineDuration {
+    final speed = playbackSpeed > 0 ? playbackSpeed : 1.0;
+    return sourceDuration / speed;
+  }
+
+  /// The end timestamp of this clip on the timeline.
+  double get timelineEndTime => timelineStartTime + timelineDuration;
+
   TimelineClip copyWith({
     String? id,
     String? mediaAssetId,

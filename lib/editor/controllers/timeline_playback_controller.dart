@@ -86,22 +86,26 @@ class TimelinePlaybackController extends ChangeNotifier {
     }
   }
 
-  /// Maps a timeline time (in seconds) to the source media time for a given clip.
+  /// Maps a timeline time (in seconds) to the source media time for a given clip,
+  /// factoring in [clip.playbackSpeed].
   double mapTimelineToSourceTime(TimelineClip clip, double timelineTime) {
+    final speed = clip.playbackSpeed > 0 ? clip.playbackSpeed : 1.0;
     final offset = timelineTime - clip.timelineStartTime;
-    return clip.sourceStartTime + offset;
+    return clip.sourceStartTime + (offset * speed);
   }
 
-  /// Maps a source media time (in seconds) back to the timeline time for a given clip.
+  /// Maps a source media time (in seconds) back to the timeline time for a given clip,
+  /// factoring in [clip.playbackSpeed].
   double mapSourceToTimelineTime(TimelineClip clip, double sourceTime) {
+    final speed = clip.playbackSpeed > 0 ? clip.playbackSpeed : 1.0;
     final offset = sourceTime - clip.sourceStartTime;
-    return clip.timelineStartTime + offset;
+    return clip.timelineStartTime + (offset / speed);
   }
 
   /// Computes the fade factor (0.0 to 1.0) for [clip] at [timelineTime].
   double calculateFadeFactor(TimelineClip clip, double timelineTime) {
     final clipStart = clip.timelineStartTime;
-    final clipEnd = clip.timelineStartTime + clip.sourceDuration;
+    final clipEnd = clip.timelineStartTime + clip.timelineDuration;
     if (timelineTime < clipStart || timelineTime >= clipEnd) return 0.0;
 
     double fade = 1.0;
@@ -158,7 +162,7 @@ class TimelinePlaybackController extends ChangeNotifier {
       if (track.isHidden) continue;
       for (final clip in track.clips) {
         final clipStart = clip.timelineStartTime;
-        final clipEnd = clip.timelineStartTime + clip.sourceDuration;
+        final clipEnd = clip.timelineStartTime + clip.timelineDuration;
         if (timelineTime >= clipStart && timelineTime < clipEnd) {
           return clip;
         }
@@ -175,7 +179,7 @@ class TimelinePlaybackController extends ChangeNotifier {
     double maxEnd = 0.0;
     for (final track in currentProject.tracks) {
       for (final clip in track.clips) {
-        final end = clip.timelineStartTime + clip.sourceDuration;
+        final end = clip.timelineStartTime + clip.timelineDuration;
         if (end > maxEnd) {
           maxEnd = end;
         }
@@ -281,7 +285,7 @@ class TimelinePlaybackController extends ChangeNotifier {
       TimelineClip? activeAudioClip;
       for (final clip in track.clips) {
         final clipStart = clip.timelineStartTime;
-        final clipEnd = clip.timelineStartTime + clip.sourceDuration;
+        final clipEnd = clip.timelineStartTime + clip.timelineDuration;
         if (timelineTime >= clipStart && timelineTime < clipEnd) {
           activeAudioClip = clip;
           break;
@@ -486,7 +490,7 @@ class TimelinePlaybackController extends ChangeNotifier {
         TimelineClip? activeClip;
         for (final clip in track.clips) {
           if (newPos >= clip.timelineStartTime &&
-              newPos < clip.timelineStartTime + clip.sourceDuration) {
+              newPos < clip.timelineStartTime + clip.timelineDuration) {
             activeClip = clip;
             break;
           }
