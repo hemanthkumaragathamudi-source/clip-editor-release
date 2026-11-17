@@ -12,6 +12,10 @@ abstract class MediaPlayerService {
   void setVolume(double volume); // 0.0 to 1.0
   double get volume;
 
+  void setPlaybackRate(double rate);
+  double get playbackRate;
+  Duration get position;
+
   Stream<Duration> get positionStream;
   Stream<Duration> get durationStream;
   Stream<bool> get isPlayingStream;

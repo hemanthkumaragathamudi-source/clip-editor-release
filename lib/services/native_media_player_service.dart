@@ -62,6 +62,21 @@ class NativeMediaPlayerService implements MediaPlayerService {
     }
   }
 
+  double _playbackRate = 1.0;
+  @override
+  double get playbackRate => _playbackRate;
+
+  @override
+  void setPlaybackRate(double rate) {
+    _playbackRate = rate > 0 ? rate : 1.0;
+    if (_initialized) {
+      player.setRate(_playbackRate);
+    }
+  }
+
+  @override
+  Duration get position => _initialized ? player.state.position : Duration.zero;
+
   @override
   Stream<Duration> get positionStream => player.stream.position;
 

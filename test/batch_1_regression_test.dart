@@ -56,6 +56,19 @@ class MockMediaPlayerService implements MediaPlayerService {
     currentVolume = volume.clamp(0.0, 1.0);
   }
 
+  Duration currentPosition = Duration.zero;
+  @override
+  Duration get position => seekPositions.isNotEmpty ? seekPositions.last : currentPosition;
+
+  double currentRate = 1.0;
+  @override
+  double get playbackRate => currentRate;
+
+  @override
+  void setPlaybackRate(double rate) {
+    currentRate = rate;
+  }
+
   @override
   Stream<Duration> get positionStream => const Stream.empty();
 
@@ -201,12 +214,12 @@ void main() {
       expect(playback.getTotalTimelineDuration(), 11.0);
 
       // Active clip detection
-      expect(playback.getActiveClipAt('video', 1.0)?.id, 'c1');
-      expect(playback.getActiveClipAt('video', 2.0), isNull); // Edge/gap
-      expect(playback.getActiveClipAt('video', 2.5), isNull); // In gap
-      expect(playback.getActiveClipAt('video', 3.0)?.id, 'c2');
-      expect(playback.getActiveClipAt('video', 7.0)?.id, 'c2');
-      expect(playback.getActiveClipAt('video', 11.5), isNull); // After end
+      expect(playback.getActiveClipAt(1.0, trackType: 'video')?.id, 'c1');
+      expect(playback.getActiveClipAt(2.0, trackType: 'video'), isNull); // Edge/gap
+      expect(playback.getActiveClipAt(2.5, trackType: 'video'), isNull); // In gap
+      expect(playback.getActiveClipAt(3.0, trackType: 'video')?.id, 'c2');
+      expect(playback.getActiveClipAt(7.0, trackType: 'video')?.id, 'c2');
+      expect(playback.getActiveClipAt(11.5, trackType: 'video'), isNull); // After end
 
       playback.dispose();
       controller.dispose();
@@ -267,13 +280,22 @@ void main() {
       ));
 
       // Overlap test: candidate starting at 6.0 with duration 2.0 -> overlaps [2.0, 7.0]
-      expect(controller.hasOverlapOnTrack('t1', 6.0, 2.0), isTrue);
-      // Candidate starting at 7.0 with duration 2.0 -> adjacent, no overlap
-      expect(controller.hasOverlapOnTrack('t1', 7.0, 2.0), isFalse);
+      final candidate = TimelineClip(
+        id: 'cand',
+        mediaAssetId: 'm1',
+        timelineStartTime: 6.0,
+        sourceStartTime: 0.0,
+        sourceDuration: 2.0,
+      );
+      expect(controller.hasOverlapOnTrack(track, candidate), isTrue);
 
-      controller.fitTimeline();
-      // Total duration is 7.0s, so pixelsPerSecond should be fitted against 7.0s
-      expect(controller.pixelsPerSecond, greaterThan(0));
+      // Candidate starting at 7.0 with duration 2.0 -> adjacent, no overlap
+      final candidateNonOverlap = candidate.copyWith(timelineStartTime: 7.0);
+      expect(controller.hasOverlapOnTrack(track, candidateNonOverlap), isFalse);
+
+      controller.fitTimeline(1000.0);
+      // Total duration is 7.0s, so zoomLevel should be fitted
+      expect(controller.zoomLevel, greaterThan(0));
 
       controller.dispose();
     });
@@ -413,19 +435,23 @@ void main() {
       controller.selectClip('c1');
 
       // Before clip start
-      controller.splitSelectedClipAtPlayhead(1.5);
+      controller.setPlayheadPosition(1.5);
+      controller.splitSelectedClipAtPlayhead();
       expect(track.clips.length, 1);
 
       // Past clip end
-      controller.splitSelectedClipAtPlayhead(7.5);
+      controller.setPlayheadPosition(7.5);
+      controller.splitSelectedClipAtPlayhead();
       expect(track.clips.length, 1);
 
       // Too close to start boundary (within 0.05 / speed = 0.025s)
-      controller.splitSelectedClipAtPlayhead(2.01);
+      controller.setPlayheadPosition(2.01);
+      controller.splitSelectedClipAtPlayhead();
       expect(track.clips.length, 1);
 
       // Too close to end boundary
-      controller.splitSelectedClipAtPlayhead(6.99);
+      controller.setPlayheadPosition(6.99);
+      controller.splitSelectedClipAtPlayhead();
       expect(track.clips.length, 1);
 
       controller.dispose();
@@ -452,7 +478,8 @@ void main() {
 
       history.execute(cmd);
       expect(track.clips.length, 2);
-      expect(track.clips.any((c) => c.id == 'orig-1'), isFalse);
+      expect(track.clips[0].sourceDuration, lessThan(8.0));
+      expect(track.clips[1].id, isNot('orig-1'));
 
       history.undo();
       expect(track.clips.length, 1);
@@ -577,16 +604,16 @@ void main() {
       final clip1 = TimelineClip(
         id: 'clip-1',
         mediaAssetId: 'm1',
-        timelineStartTime: 2.0,
+        timelineStartTime: 0.0,
         sourceStartTime: 0.0,
-        sourceDuration: 6.0,
+        sourceDuration: 2.0,
       );
       final clip2 = TimelineClip(
         id: 'clip-2',
         mediaAssetId: 'm1',
-        timelineStartTime: 10.0,
+        timelineStartTime: 3.0,
         sourceStartTime: 0.0,
-        sourceDuration: 6.0,
+        sourceDuration: 4.0,
       );
       final track = TimelineTrack(id: 't-vid', type: 'video', clips: [clip1, clip2]);
       controller.setProject(EditorProject(
@@ -616,7 +643,11 @@ void main() {
       final TestGesture gesture = await tester.startGesture(leftHandleOffset);
       await tester.pump(const Duration(milliseconds: 100)); // Win gesture arena
 
-      // Drag rightwards by 50px
+      // Drag rightwards
+      await gesture.moveBy(const Offset(25.0, 0.0));
+      await tester.pump(const Duration(milliseconds: 100));
+      await gesture.moveBy(const Offset(25.0, 0.0));
+      await tester.pump(const Duration(milliseconds: 100));
       await gesture.moveBy(const Offset(25.0, 0.0));
       await tester.pump(const Duration(milliseconds: 100));
       await gesture.moveBy(const Offset(25.0, 0.0));
@@ -630,9 +661,9 @@ void main() {
       // Clip 2 should have been trimmed from the left:
       // timelineStartTime and sourceStartTime increased, sourceDuration decreased
       final updatedClip2 = controller.project!.tracks[0].clips.firstWhere((c) => c.id == 'clip-2');
-      expect(updatedClip2.timelineStartTime, greaterThan(10.0));
+      expect(updatedClip2.timelineStartTime, greaterThan(3.0));
       expect(updatedClip2.sourceStartTime, greaterThan(0.0));
-      expect(updatedClip2.sourceDuration, lessThan(6.0));
+      expect(updatedClip2.sourceDuration, lessThan(4.0));
 
       controller.dispose();
     });
@@ -719,12 +750,18 @@ void main() {
       expect(controller.selectedClipId, isNull);
 
       final clipFinder = find.byType(TimelineClipWidget);
-      final rightHandleOffset = tester.getTopRight(clipFinder) - const Offset(5.0, -10.0);
+      final rightHandleOffset = tester.getTopRight(clipFinder) + const Offset(-5.0, 10.0);
 
       final TestGesture gesture = await tester.startGesture(rightHandleOffset);
       await tester.pump(const Duration(milliseconds: 100));
       // Drag leftwards to shorten clip
-      await gesture.moveBy(const Offset(-30.0, 0.0));
+      await gesture.moveBy(const Offset(-25.0, 0.0));
+      await tester.pump(const Duration(milliseconds: 100));
+      await gesture.moveBy(const Offset(-25.0, 0.0));
+      await tester.pump(const Duration(milliseconds: 100));
+      await gesture.moveBy(const Offset(-25.0, 0.0));
+      await tester.pump(const Duration(milliseconds: 100));
+      await gesture.moveBy(const Offset(-25.0, 0.0));
       await tester.pump(const Duration(milliseconds: 100));
       await gesture.up();
       await tester.pumpAndSettle();

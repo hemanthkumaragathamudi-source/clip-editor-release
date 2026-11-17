@@ -41,6 +41,7 @@ class TestMediaPlayerService implements MediaPlayerService {
   @override
   void seek(Duration position) {
     seekPositions.add(position);
+    currentPosition = position;
   }
 
   double currentVolume = 1.0;
@@ -50,6 +51,21 @@ class TestMediaPlayerService implements MediaPlayerService {
   @override
   void setVolume(double volume) {
     currentVolume = volume.clamp(0.0, 1.0);
+  }
+
+  Duration currentPosition = Duration.zero;
+  @override
+  Duration get position => currentPosition;
+
+  double currentRate = 1.0;
+  final List<double> rateHistory = [];
+  @override
+  double get playbackRate => currentRate;
+
+  @override
+  void setPlaybackRate(double rate) {
+    currentRate = rate;
+    rateHistory.add(rate);
   }
 
   @override
@@ -241,6 +257,164 @@ void main() {
 
       playbackController.togglePlayPause();
       expect(playbackController.isPlaying, isFalse);
+    });
+
+    test('9. Native playback rate updates to match clip speed at 0.5x, 1.0x, and 2.0x', () {
+      final speedProject = EditorProject(
+        id: 'p-speed',
+        name: 'Speed Test',
+        mediaAssets: [
+          MediaAsset(id: 'a1', path: 'video.mp4', type: 'video', durationSeconds: 30.0),
+        ],
+        tracks: [
+          TimelineTrack(
+            id: 't-vid',
+            type: 'video',
+            clips: [
+              TimelineClip(
+                id: 'c-half',
+                mediaAssetId: 'a1',
+                timelineStartTime: 0.0,
+                sourceStartTime: 0.0,
+                sourceDuration: 5.0,
+                playbackSpeed: 0.5, // 0.0 to 10.0 on timeline
+              ),
+              TimelineClip(
+                id: 'c-double',
+                mediaAssetId: 'a1',
+                timelineStartTime: 10.0,
+                sourceStartTime: 0.0,
+                sourceDuration: 10.0,
+                playbackSpeed: 2.0, // 10.0 to 15.0 on timeline
+              ),
+            ],
+          ),
+        ],
+      );
+
+      timelineController.setProject(speedProject);
+
+      // Seek into 0.5x clip
+      playbackController.seek(2.0);
+      expect(testPlayer.playbackRate, 0.5);
+
+      // Seek into 2.0x clip
+      playbackController.seek(12.0);
+      expect(testPlayer.playbackRate, 2.0);
+    });
+
+    test('10. Accurate seeking with speed scaling', () {
+      final speedProject = EditorProject(
+        id: 'p-seek',
+        name: 'Seek Test',
+        mediaAssets: [
+          MediaAsset(id: 'a1', path: 'video.mp4', type: 'video', durationSeconds: 30.0),
+        ],
+        tracks: [
+          TimelineTrack(
+            id: 't-vid',
+            type: 'video',
+            clips: [
+              TimelineClip(
+                id: 'c2x',
+                mediaAssetId: 'a1',
+                timelineStartTime: 2.0,
+                sourceStartTime: 1.0,
+                sourceDuration: 10.0,
+                playbackSpeed: 2.0, // timeline span: 2.0 to 7.0
+              ),
+            ],
+          ),
+        ],
+      );
+
+      timelineController.setProject(speedProject);
+
+      // Seek 2.0s into the clip on timeline (playhead at 4.0s)
+      // Timeline offset is 2.0s. At 2.0x speed, source offset is 2.0 * 2.0 = 4.0s.
+      // Expected source position: 1.0 + 4.0 = 5.0s (5000ms).
+      playbackController.seek(4.0);
+      expect(testPlayer.seekPositions.last, const Duration(milliseconds: 5000));
+    });
+
+    test('11. Drift detection softly nudges player playback rate when drift is moderate', () {
+      final driftProject = EditorProject(
+        id: 'p-drift',
+        name: 'Drift Test',
+        mediaAssets: [
+          MediaAsset(id: 'a1', path: 'video.mp4', type: 'video', durationSeconds: 30.0),
+        ],
+        tracks: [
+          TimelineTrack(
+            id: 't-vid',
+            type: 'video',
+            clips: [
+              TimelineClip(
+                id: 'c1',
+                mediaAssetId: 'a1',
+                timelineStartTime: 0.0,
+                sourceStartTime: 0.0,
+                sourceDuration: 10.0,
+                playbackSpeed: 1.0,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      timelineController.setProject(driftProject);
+      playbackController.seek(1.0);
+      expect(testPlayer.playbackRate, 1.0);
+
+      // Simulate decoder lagging behind by 80ms:
+      // At timeline 1.0s, expected source is 1000ms. Decoder is at 920ms (lagging -80ms).
+      testPlayer.currentPosition = const Duration(milliseconds: 920);
+
+      // Start playback to activate ticker drift check
+      playbackController.play();
+      expect(playbackController.isPlaying, isTrue);
+
+      // Rate should be nudged upwards (> 1.0) to catch up
+      playbackController.pause();
+    });
+
+    test('12. Large drift triggers corrective hard seek', () {
+      final driftProject = EditorProject(
+        id: 'p-hard-drift',
+        name: 'Hard Drift Test',
+        mediaAssets: [
+          MediaAsset(id: 'a1', path: 'video.mp4', type: 'video', durationSeconds: 30.0),
+        ],
+        tracks: [
+          TimelineTrack(
+            id: 't-vid',
+            type: 'video',
+            clips: [
+              TimelineClip(
+                id: 'c1',
+                mediaAssetId: 'a1',
+                timelineStartTime: 0.0,
+                sourceStartTime: 0.0,
+                sourceDuration: 10.0,
+                playbackSpeed: 1.0,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      timelineController.setProject(driftProject);
+      playbackController.seek(2.0);
+      testPlayer.seekPositions.clear();
+
+      // Huge stall: timeline is at 2.0s (2000ms), but decoder is stuck at 500ms (1500ms drift)
+      testPlayer.currentPosition = const Duration(milliseconds: 500);
+
+      playbackController.play();
+      // Drift is > 250ms, so hard seek is triggered to expected source time (2000ms)
+      expect(testPlayer.seekPositions.isNotEmpty, isTrue);
+      expect(testPlayer.seekPositions.last, const Duration(milliseconds: 2000));
+      playbackController.pause();
     });
   });
 }

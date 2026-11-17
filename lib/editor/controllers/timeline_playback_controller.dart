@@ -50,6 +50,17 @@ class TimelinePlaybackController extends ChangeNotifier {
   double _lastObservedPlayhead = 0.0;
   bool _isInternalPlayheadUpdate = false;
 
+  // Drift detection and synchronization parameters
+  static const double driftDeadbandSeconds = 0.040; // 40ms (~1 frame)
+  static const double driftHardThresholdSeconds = 0.250; // 250ms
+  static const int driftHardResyncCooldownMs = 600; // 600ms cooldown
+
+  DateTime _lastHardResyncTime = DateTime.fromMillisecondsSinceEpoch(0);
+  double _currentRateNudgeFactor = 1.0;
+  bool _isSeeking = false;
+  int? _targetSeekMs;
+  DateTime? _seekInitiatedTime;
+
   TimelinePlaybackController({
     required this.timelineController,
     required this.mediaPlayerService,
@@ -221,10 +232,14 @@ class TimelinePlaybackController extends ChangeNotifier {
           _currentlyLoadedAssetPath = asset.path;
         }
 
+        final speed = clip.playbackSpeed > 0 ? clip.playbackSpeed : 1.0;
+        mediaPlayerService.setPlaybackRate(speed);
+        _currentRateNudgeFactor = 1.0;
+
         final sourceTime = mapTimelineToSourceTime(clip, timelineTime);
         if (forceSeek || assetChanged || clipChanged) {
           final seekMs = (sourceTime * 1000).clamp(0, double.infinity).toInt();
-          mediaPlayerService.seek(Duration(milliseconds: seekMs));
+          _performSeek(mediaPlayerService, seekMs);
         }
 
         // Apply video clip volume with track volume, mutes, and fade envelope
@@ -333,6 +348,9 @@ class TimelinePlaybackController extends ChangeNotifier {
         state.currentAssetPath = asset.path;
       }
 
+      final speed = activeAudioClip.playbackSpeed > 0 ? activeAudioClip.playbackSpeed : 1.0;
+      player.setPlaybackRate(speed);
+
       final sourceTime = mapTimelineToSourceTime(activeAudioClip, timelineTime);
       if (forceSeek || assetChanged || clipChanged) {
         final seekMs = (sourceTime * 1000).clamp(0, double.infinity).toInt();
@@ -410,8 +428,15 @@ class TimelinePlaybackController extends ChangeNotifier {
     _playbackTimer?.cancel();
     _playbackTimer = null;
     _stopwatch.stop();
+    _currentRateNudgeFactor = 1.0;
+    _isSeeking = false;
+    _targetSeekMs = null;
 
     mediaPlayerService.pause();
+    if (_activeClip != null) {
+      final speed = _activeClip!.playbackSpeed > 0 ? _activeClip!.playbackSpeed : 1.0;
+      mediaPlayerService.setPlaybackRate(speed);
+    }
     for (final player in _audioTrackPlayers.values) {
       player.pause();
     }
@@ -427,8 +452,97 @@ class TimelinePlaybackController extends ChangeNotifier {
     }
   }
 
+  void _performSeek(MediaPlayerService player, int seekMs) {
+    _isSeeking = true;
+    _targetSeekMs = seekMs;
+    _seekInitiatedTime = DateTime.now();
+    player.seek(Duration(milliseconds: seekMs));
+  }
+
+  void _checkAndCorrectVideoDrift(TimelineClip clip, double timelinePos) {
+    if (_isSeeking) return;
+
+    final expectedSourceSeconds = mapTimelineToSourceTime(clip, timelinePos);
+    final actualSourceSeconds = mediaPlayerService.position.inMicroseconds / 1000000.0;
+    final nominalSpeed = clip.playbackSpeed > 0 ? clip.playbackSpeed : 1.0;
+
+    // drift = actual - expected
+    final driftSeconds = actualSourceSeconds - expectedSourceSeconds;
+    final absDrift = driftSeconds.abs();
+
+    if (absDrift <= driftDeadbandSeconds) {
+      // Within deadband: lockstep, restore nominal speed if nudged
+      if (_currentRateNudgeFactor != 1.0) {
+        _currentRateNudgeFactor = 1.0;
+        mediaPlayerService.setPlaybackRate(nominalSpeed);
+      }
+      return;
+    }
+
+    if (absDrift > driftHardThresholdSeconds) {
+      // Hard desync: seek with cooldown to prevent thrashing
+      final now = DateTime.now();
+      if (now.difference(_lastHardResyncTime).inMilliseconds > driftHardResyncCooldownMs) {
+        _lastHardResyncTime = now;
+        final seekMs = (expectedSourceSeconds * 1000).clamp(0, double.infinity).toInt();
+        _performSeek(mediaPlayerService, seekMs);
+        mediaPlayerService.setPlaybackRate(nominalSpeed);
+        _currentRateNudgeFactor = 1.0;
+      }
+      return;
+    }
+
+    // Soft correction band: adjust rate by up to +/- 5% smoothly
+    final nudgeCorrection = (-driftSeconds * 0.25).clamp(-0.05, 0.05);
+    final targetNudgeFactor = 1.0 + nudgeCorrection;
+    _currentRateNudgeFactor = targetNudgeFactor;
+
+    final adjustedRate = (nominalSpeed * targetNudgeFactor).clamp(0.25, 16.0);
+    mediaPlayerService.setPlaybackRate(adjustedRate);
+  }
+
+  void _checkAndCorrectAudioDrift(TimelineTrack track, TimelineClip clip, double timelinePos) {
+    final player = _audioTrackPlayers[track.id];
+    if (player == null) return;
+
+    final expectedSourceSeconds = mapTimelineToSourceTime(clip, timelinePos);
+    final actualSourceSeconds = player.position.inMicroseconds / 1000000.0;
+    final nominalSpeed = clip.playbackSpeed > 0 ? clip.playbackSpeed : 1.0;
+    final driftSeconds = actualSourceSeconds - expectedSourceSeconds;
+
+    if (driftSeconds.abs() > driftHardThresholdSeconds) {
+      final seekMs = (expectedSourceSeconds * 1000).clamp(0, double.infinity).toInt();
+      player.seek(Duration(milliseconds: seekMs));
+      player.setPlaybackRate(nominalSpeed);
+    } else if (driftSeconds.abs() > driftDeadbandSeconds) {
+      final nudge = (-driftSeconds * 0.2).clamp(-0.05, 0.05);
+      player.setPlaybackRate((nominalSpeed * (1.0 + nudge)).clamp(0.25, 16.0));
+    } else {
+      if (player.playbackRate != nominalSpeed) {
+        player.setPlaybackRate(nominalSpeed);
+      }
+    }
+  }
+
   void _onPlaybackTick(Timer timer) {
     if (!_isPlaying || _disposed) return;
+
+    // Await seek arrival or timeout fallback
+    if (_isSeeking && _targetSeekMs != null) {
+      final posDiffMs = (mediaPlayerService.position.inMilliseconds - _targetSeekMs!).abs();
+      final elapsedSinceSeekMs = _seekInitiatedTime != null
+          ? DateTime.now().difference(_seekInitiatedTime!).inMilliseconds
+          : 999;
+      if (posDiffMs <= 80 || elapsedSinceSeekMs >= 150) {
+        _isSeeking = false;
+        _targetSeekMs = null;
+        _lastStopwatchMs = _stopwatch.elapsedMilliseconds;
+      } else {
+        // Hold master clock while awaiting seek frame
+        _lastStopwatchMs = _stopwatch.elapsedMilliseconds;
+        return;
+      }
+    }
 
     final elapsedMs = _stopwatch.elapsedMilliseconds;
     final deltaMs = elapsedMs - _lastStopwatchMs;
@@ -461,7 +575,12 @@ class TimelinePlaybackController extends ChangeNotifier {
     final currentClip = getActiveClipAt(newPos, trackType: 'video');
     if (currentClip?.id != _activeClip?.id) {
       // Switched into a new clip, or entered a gap, or exited a gap
+      final oldAssetPath = _currentlyLoadedAssetPath;
       _syncWithTimeline(newPos, forceSeek: true);
+      if (_currentlyLoadedAssetPath != oldAssetPath) {
+        // Safe transition: reset stopwatch anchor after cold asset load
+        _lastStopwatchMs = _stopwatch.elapsedMilliseconds;
+      }
     } else if (currentClip == null) {
       // Still in gap
       if (!_isGap) {
@@ -472,13 +591,14 @@ class TimelinePlaybackController extends ChangeNotifier {
         notifyListeners();
       }
     } else {
-      // Still playing current video clip; smoothly update fade/volume
+      // Still playing current video clip; smoothly update fade/volume & check drift
       final videoTrack = getTrackForClip(currentClip);
       if (videoTrack != null) {
         mediaPlayerService.setVolume(
           calculateEffectiveVolume(videoTrack, currentClip, newPos),
         );
       }
+      _checkAndCorrectVideoDrift(currentClip, newPos);
     }
 
     // Check audio track clip boundaries and smoothly update audio track volumes
@@ -501,10 +621,11 @@ class TimelinePlaybackController extends ChangeNotifier {
           // Boundary crossed on audio track; resync audio
           _syncAudioTracks(newPos, forceSeek: true);
         } else if (activeClip != null) {
-          // Continuous playback on audio track; smoothly update fade/volume
+          // Continuous playback on audio track; smoothly update fade/volume & check drift
           final player = _audioTrackPlayers[track.id];
           if (player != null) {
             player.setVolume(calculateEffectiveVolume(track, activeClip, newPos));
+            _checkAndCorrectAudioDrift(track, activeClip, newPos);
           }
         }
       }

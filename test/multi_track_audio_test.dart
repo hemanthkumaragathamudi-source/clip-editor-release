@@ -21,6 +21,21 @@ class MockAudioPlayer implements MediaPlayerService {
     _volume = vol.clamp(0.0, 1.0);
   }
 
+  Duration currentPosition = Duration.zero;
+  @override
+  Duration get position => seekPositions.isNotEmpty ? seekPositions.last : currentPosition;
+
+  double currentRate = 1.0;
+  final List<double> rateHistory = [];
+  @override
+  double get playbackRate => currentRate;
+
+  @override
+  void setPlaybackRate(double rate) {
+    currentRate = rate;
+    rateHistory.add(rate);
+  }
+
   @override
   void initialize() {}
 

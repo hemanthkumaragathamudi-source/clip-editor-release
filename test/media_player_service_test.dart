@@ -21,7 +21,10 @@ void main() {
     service.play();
     service.pause();
     service.seek(Duration.zero);
+    service.setPlaybackRate(1.5);
 
+    expect(service.playbackRate, 1.5);
+    expect(service.position, Duration.zero);
     expect(service.positionStream, isNotNull);
     expect(service.durationStream, isNotNull);
     expect(service.isPlayingStream, isNotNull);
