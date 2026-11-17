@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
@@ -1004,6 +1005,11 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     }
 
     final playhead = _timelineController.playheadPosition;
+    final activeVideoClip = _playbackController.getActiveClipAt(
+          playhead,
+          trackType: 'video',
+        ) ??
+        _playbackController.activeClip;
 
     // Base video/gap layer
     Widget baseVideoLayer;
@@ -1029,8 +1035,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
           ),
         ),
       );
-    } else if (_playbackController.isGap ||
-        _playbackController.activeClip == null) {
+    } else if (activeVideoClip == null || _playbackController.isGap) {
       baseVideoLayer = Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1161,15 +1166,73 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
       child: Center(
         child: AspectRatio(
           aspectRatio: aspectRatio,
-          child: ClipRect(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                baseVideoLayer,
-                ...textOverlays,
-                ...captionWidgets,
-              ],
-            ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final canvasWidth = constraints.maxWidth;
+              final canvasHeight = constraints.maxHeight;
+
+              Widget compositedVideo = baseVideoLayer;
+              if (activeVideoClip != null &&
+                  !_playbackController.isGap &&
+                  _playbackController.activeAsset?.isMissing != true) {
+                final fade = _playbackController.calculateFadeFactor(
+                  activeVideoClip,
+                  playhead,
+                );
+                final effectiveOpacity = (activeVideoClip.opacity * fade).clamp(
+                  0.0,
+                  1.0,
+                );
+
+                // 1. Scale around center
+                if (activeVideoClip.scale != 1.0) {
+                  compositedVideo = Transform.scale(
+                    scale: activeVideoClip.scale,
+                    alignment: Alignment.center,
+                    child: compositedVideo,
+                  );
+                }
+
+                // 2. Rotate around center (clockwise in degrees to radians)
+                if (activeVideoClip.rotation != 0.0) {
+                  compositedVideo = Transform.rotate(
+                    angle: activeVideoClip.rotation * math.pi / 180.0,
+                    alignment: Alignment.center,
+                    child: compositedVideo,
+                  );
+                }
+
+                // 3. Translate in canvas space (normalized [-1.0, 1.0] mapping to [-canvasExtent/2, canvasExtent/2])
+                if (activeVideoClip.posX != 0.0 || activeVideoClip.posY != 0.0) {
+                  compositedVideo = Transform.translate(
+                    offset: Offset(
+                      activeVideoClip.posX * (canvasWidth / 2.0),
+                      activeVideoClip.posY * (canvasHeight / 2.0),
+                    ),
+                    child: compositedVideo,
+                  );
+                }
+
+                // 4. Opacity & Fade
+                if (effectiveOpacity < 1.0) {
+                  compositedVideo = Opacity(
+                    opacity: effectiveOpacity,
+                    child: compositedVideo,
+                  );
+                }
+              }
+
+              return ClipRect(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    compositedVideo,
+                    ...textOverlays,
+                    ...captionWidgets,
+                  ],
+                ),
+              );
+            },
           ),
         ),
       ),

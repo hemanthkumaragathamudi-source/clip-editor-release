@@ -94,6 +94,19 @@ class TimelinePlaybackController extends ChangeNotifier {
       if (!_isPlaying) {
         _syncWithTimeline(currentPos, forceSeek: true);
       }
+    } else if (!_isPlaying) {
+      // Refresh active video and audio clip references when properties/project change while paused
+      final updatedClip = getActiveClipAt(currentPos, trackType: 'video');
+      if (updatedClip != null) {
+        _activeClip = updatedClip;
+        _activeAsset = getAssetForClip(updatedClip);
+        _isGap = false;
+      } else {
+        _activeClip = null;
+        _activeAsset = null;
+        _isGap = true;
+      }
+      notifyListeners();
     }
   }
 

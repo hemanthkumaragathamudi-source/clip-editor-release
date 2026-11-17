@@ -332,7 +332,6 @@ def test_api_full_timeline_render_integration(sample_valid_project):
     finally:
         _safe_remove(out_path)
 
-
 # =====================================================================
 # Targeted Regression Tests for Bug Fixes 1, 2, and 3
 # =====================================================================
@@ -632,7 +631,6 @@ def test_video_2x_speed_with_embedded_audio(temp_video_file):
     finally:
         _safe_remove(out_path)
 
-
 def test_video_05x_speed_with_embedded_audio(temp_video_file):
     """Fix 1: Video at 0.5x speed with embedded audio uses atempo=0.5 and doubles duration."""
     project = EditorProjectModel(
@@ -681,7 +679,6 @@ def test_video_05x_speed_with_embedded_audio(temp_video_file):
     finally:
         _safe_remove(out_path)
 
-
 def test_video_without_audio_stream(temp_silent_video_file):
     """Fix 2: Video file with NO audio stream renders cleanly with silent audio fallback."""
     project = EditorProjectModel(
@@ -727,7 +724,6 @@ def test_video_without_audio_stream(temp_silent_video_file):
         assert os.path.exists(out_path)
     finally:
         _safe_remove(out_path)
-
 
 def test_silent_video_combined_with_separate_audio_track(temp_silent_video_file, temp_audio_file):
     """Fix 2: Silent video combined with a separate audio track maps audio without failing."""
@@ -789,7 +785,6 @@ def test_silent_video_combined_with_separate_audio_track(temp_silent_video_file,
     finally:
         _safe_remove(out_path)
 
-
 def test_multiple_audio_tracks_with_speed_adjusted_video(temp_video_file, temp_audio_file):
     """Fix 1 & 2: Multiple audio tracks with 2x speed-adjusted video mix correctly."""
     project = EditorProjectModel(
@@ -848,7 +843,6 @@ def test_multiple_audio_tracks_with_speed_adjusted_video(temp_video_file, temp_a
     finally:
         _safe_remove(out_path)
 
-
 def test_existing_1x_playback_and_audio_unchanged(temp_video_file):
     """Baseline: Normal 1.0x playback produces standard PTS and asetpts with no atempo."""
     project = EditorProjectModel(
@@ -876,3 +870,207 @@ def test_existing_1x_playback_and_audio_unchanged(temp_video_file):
     # Audio has asetpts without any atempo
     assert "asetpts=PTS-STARTPTS" in filter_complex
     assert "atempo" not in filter_complex
+
+
+# --- Batch 3: Preview Transforms & Export Parity Tests ---
+
+def test_batch_3_video_clip_transforms_default(temp_video_file):
+    """Verify default clip transforms produce clean centered overlay without extra transform filters."""
+    project = EditorProjectModel(
+        id="proj-b3-default",
+        mediaAssets=[MediaAssetModel(id="a-vid", path=temp_video_file, type="video", durationSeconds=1.0)],
+        exportSettings=ExportSettingsModel(resolutionWidth=640, resolutionHeight=360, fps=30),
+        tracks=[
+            TimelineTrackModel(
+                id="t-vid", type="video",
+                clips=[
+                    TimelineClipModel(
+                        id="c-v1", mediaAssetId="a-vid",
+                        timelineStartTime=0.0, sourceStartTime=0.0, sourceDuration=1.0,
+                        posX=0.0, posY=0.0, scale=1.0, rotation=0.0, opacity=1.0,
+                    )
+                ]
+            )
+        ]
+    )
+    req = TimelineRenderRequest(project=project, output_path="out.mp4")
+    cmd, _, _ = build_ffmpeg_command(req, tempfile.gettempdir())
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    assert "scale=640:360:force_original_aspect_ratio=decrease,setsar=1" in fc
+    assert "format=yuva420p" in fc
+    assert "overlay=x=(W-w)/2:y=(H-h)/2" in fc
+    assert "rotate=" not in fc
+    assert "fade=t=in" not in fc
+    assert "colorchannelmixer" not in fc
+
+
+def test_batch_3_video_clip_scale(temp_video_file):
+    """Verify clip scale modifier generates scaled dimensions with even integer truncation for yuv420p."""
+    project = EditorProjectModel(
+        id="proj-b3-scale",
+        mediaAssets=[MediaAssetModel(id="a-vid", path=temp_video_file, type="video", durationSeconds=1.0)],
+        tracks=[
+            TimelineTrackModel(
+                id="t-vid", type="video",
+                clips=[
+                    TimelineClipModel(
+                        id="c-v1", mediaAssetId="a-vid",
+                        timelineStartTime=0.0, sourceStartTime=0.0, sourceDuration=1.0,
+                        scale=1.5,
+                    )
+                ]
+            )
+        ]
+    )
+    req = TimelineRenderRequest(project=project, output_path="out.mp4")
+    cmd, _, _ = build_ffmpeg_command(req, tempfile.gettempdir())
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    assert "scale=w='trunc(iw*1.5000/2)*2':h='trunc(ih*1.5000/2)*2'" in fc
+
+
+def test_batch_3_video_clip_rotation(temp_video_file):
+    """Verify rotation converts degrees to radians, expands bounding box and uses transparent background."""
+    project = EditorProjectModel(
+        id="proj-b3-rot",
+        mediaAssets=[MediaAssetModel(id="a-vid", path=temp_video_file, type="video", durationSeconds=1.0)],
+        tracks=[
+            TimelineTrackModel(
+                id="t-vid", type="video",
+                clips=[
+                    TimelineClipModel(
+                        id="c-v1", mediaAssetId="a-vid",
+                        timelineStartTime=0.0, sourceStartTime=0.0, sourceDuration=1.0,
+                        rotation=45.0,
+                    )
+                ]
+            )
+        ]
+    )
+    req = TimelineRenderRequest(project=project, output_path="out.mp4")
+    cmd, _, _ = build_ffmpeg_command(req, tempfile.gettempdir())
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    # 45 deg = 0.785398 rad
+    assert "rotate=a=0.785398:ow='rotw(0.785398)':oh='roth(0.785398)':c=none" in fc
+
+
+def test_batch_3_video_clip_translation(temp_video_file):
+    """Verify normalized posX and posY [-1.0, 1.0] are mapped to half-extent canvas offsets."""
+    project = EditorProjectModel(
+        id="proj-b3-pos",
+        mediaAssets=[MediaAssetModel(id="a-vid", path=temp_video_file, type="video", durationSeconds=1.0)],
+        exportSettings=ExportSettingsModel(resolutionWidth=640, resolutionHeight=360, fps=30),
+        tracks=[
+            TimelineTrackModel(
+                id="t-vid", type="video",
+                clips=[
+                    TimelineClipModel(
+                        id="c-v1", mediaAssetId="a-vid",
+                        timelineStartTime=0.0, sourceStartTime=0.0, sourceDuration=1.0,
+                        posX=0.5, posY=-0.25,
+                    )
+                ]
+            )
+        ]
+    )
+    req = TimelineRenderRequest(project=project, output_path="out.mp4")
+    cmd, _, _ = build_ffmpeg_command(req, tempfile.gettempdir())
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    # target_w=640 -> posX=0.5 -> x_offset = +160.00
+    # target_h=360 -> posY=-0.25 -> y_offset = -45.00
+    assert "overlay=x='(W-w)/2+(160.00)':y='(H-h)/2+(-45.00)'" in fc
+
+
+def test_batch_3_video_clip_opacity(temp_video_file):
+    """Verify opacity < 1.0 applies colorchannelmixer with alpha multiplier."""
+    project = EditorProjectModel(
+        id="proj-b3-opacity",
+        mediaAssets=[MediaAssetModel(id="a-vid", path=temp_video_file, type="video", durationSeconds=1.0)],
+        tracks=[
+            TimelineTrackModel(
+                id="t-vid", type="video",
+                clips=[
+                    TimelineClipModel(
+                        id="c-v1", mediaAssetId="a-vid",
+                        timelineStartTime=0.0, sourceStartTime=0.0, sourceDuration=1.0,
+                        opacity=0.6,
+                    )
+                ]
+            )
+        ]
+    )
+    req = TimelineRenderRequest(project=project, output_path="out.mp4")
+    cmd, _, _ = build_ffmpeg_command(req, tempfile.gettempdir())
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    assert "colorchannelmixer=aa=0.600" in fc
+
+
+def test_batch_3_video_clip_fade_in_and_out(temp_video_file):
+    """Verify video fadeInSeconds and fadeOutSeconds generate alpha fades at timeline timestamps."""
+    project = EditorProjectModel(
+        id="proj-b3-fade",
+        mediaAssets=[MediaAssetModel(id="a-vid", path=temp_video_file, type="video", durationSeconds=2.0)],
+        tracks=[
+            TimelineTrackModel(
+                id="t-vid", type="video",
+                clips=[
+                    TimelineClipModel(
+                        id="c-v1", mediaAssetId="a-vid",
+                        timelineStartTime=1.0, sourceStartTime=0.0, sourceDuration=2.0,
+                        fadeInSeconds=0.5, fadeOutSeconds=0.8,
+                    )
+                ]
+            )
+        ]
+    )
+    req = TimelineRenderRequest(project=project, output_path="out.mp4")
+    cmd, _, _ = build_ffmpeg_command(req, tempfile.gettempdir())
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    # Timeline start=1.0, duration=2.0 -> end=3.0
+    # Fade in: st=1.000, d=0.500
+    # Fade out: st=3.000 - 0.800 = 2.200, d=0.800
+    assert "fade=t=in:st=1.000:d=0.500:alpha=1" in fc
+    assert "fade=t=out:st=2.200:d=0.800:alpha=1" in fc
+
+
+def test_batch_3_combined_transforms_ffmpeg_render_execution(temp_video_file):
+    """End-to-end integration test: execute FFmpeg render with combined scale, rotation, translation, fade, and opacity."""
+    fd, out_path = tempfile.mkstemp(suffix=".mp4")
+    os.close(fd)
+    try:
+        project = EditorProjectModel(
+            id="proj-b3-render",
+            mediaAssets=[MediaAssetModel(id="a-vid", path=temp_video_file, type="video", durationSeconds=1.0)],
+            exportSettings=ExportSettingsModel(resolutionWidth=320, resolutionHeight=240, fps=25),
+            tracks=[
+                TimelineTrackModel(
+                    id="t-vid", type="video",
+                    clips=[
+                        TimelineClipModel(
+                            id="c-v1", mediaAssetId="a-vid",
+                            timelineStartTime=0.0, sourceStartTime=0.0, sourceDuration=1.0,
+                            posX=0.2, posY=-0.1, scale=1.2, rotation=30.0, opacity=0.8,
+                            fadeInSeconds=0.2, fadeOutSeconds=0.2,
+                        )
+                    ]
+                )
+            ]
+        )
+        req = TimelineRenderRequest(project=project, output_path=out_path, overwrite=True)
+        cmd, _, temp_files = build_ffmpeg_command(req, tempfile.gettempdir())
+
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert result.returncode == 0, f"FFmpeg failed with stderr:\n{result.stderr}"
+        assert os.path.exists(out_path)
+        assert os.path.getsize(out_path) > 0
+
+        for f in temp_files:
+            if os.path.exists(f):
+                os.remove(f)
+    finally:
+        _safe_remove(out_path)
