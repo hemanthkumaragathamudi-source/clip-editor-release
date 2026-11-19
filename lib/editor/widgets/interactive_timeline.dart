@@ -77,137 +77,222 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
                           scrollDirection: Axis.vertical,
                           physics: const ClampingScrollPhysics(),
                           child: Column(
-                            children: widget.controller.project!.tracks.map((
-                              track,
-                            ) {
-                              return Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  // Track Header with controls
-                                  Container(
-                                    width: 100,
-                                    height: 60,
-                                    margin: const EdgeInsets.symmetric(
-                                      vertical: 2.0,
-                                    ),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 4.0,
-                                      vertical: 4.0,
-                                    ),
-                                    color: track.isLocked
-                                        ? Colors.grey[900]
-                                        : Colors.black87,
-                                    child: Column(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.center,
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Expanded(
-                                              child: Text(
-                                                track.type.toUpperCase(),
-                                                style: TextStyle(
-                                                  color: track.isLocked
-                                                      ? Colors.orangeAccent
-                                                      : Colors.white70,
-                                                  fontWeight: FontWeight.bold,
-                                                  fontSize: 10,
-                                                ),
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ),
-                                            if (track.isLocked)
-                                              const Icon(
-                                                Icons.lock,
-                                                size: 11,
-                                                color: Colors.orangeAccent,
-                                              ),
-                                          ],
-                                        ),
-                                        const SizedBox(height: 6),
-                                        Row(
-                                          children: [
-                                            // Lock / Unlock button
-                                            Tooltip(
-                                              message: track.isLocked
-                                                  ? 'Unlock Track'
-                                                  : 'Lock Track',
-                                              child: InkWell(
-                                                onTap: () => widget.controller
-                                                    .toggleTrackLock(track),
-                                                child: Icon(
-                                                  track.isLocked
-                                                      ? Icons.lock
-                                                      : Icons.lock_open,
-                                                  size: 14,
-                                                  color: track.isLocked
-                                                      ? Colors.orangeAccent
-                                                      : Colors.white38,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              ...widget.controller.project!.tracks.asMap().entries.map((entry) {
+                                final index = entry.key;
+                                final track = entry.value;
+                                final tracksCount = widget.controller.project!.tracks.length;
+                                return Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    // Track Header with controls
+                                    Container(
+                                      width: 100,
+                                      height: 60,
+                                      margin: const EdgeInsets.symmetric(
+                                        vertical: 2.0,
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4.0,
+                                        vertical: 4.0,
+                                      ),
+                                      color: track.isLocked
+                                          ? Colors.grey[900]
+                                          : Colors.black87,
+                                      child: Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  track.type.toUpperCase(),
+                                                  style: TextStyle(
+                                                    color: track.isLocked
+                                                        ? Colors.orangeAccent
+                                                        : Colors.white70,
+                                                    fontWeight: FontWeight.bold,
+                                                    fontSize: 10,
+                                                  ),
+                                                  overflow: TextOverflow.ellipsis,
                                                 ),
                                               ),
-                                            ),
-                                            const SizedBox(width: 6),
-                                            // Hide / Show button
-                                            Tooltip(
-                                              message: track.isHidden
-                                                  ? 'Show Track'
-                                                  : 'Hide Track',
-                                              child: InkWell(
-                                                onTap: () => widget.controller
-                                                    .toggleTrackVisibility(
-                                                      track,
-                                                    ),
-                                                child: Icon(
-                                                  track.isHidden
-                                                      ? Icons.visibility_off
-                                                      : Icons.visibility,
-                                                  size: 14,
-                                                  color: track.isHidden
-                                                      ? Colors.redAccent
-                                                      : Colors.white38,
+                                              if (track.isLocked)
+                                                const Icon(
+                                                  Icons.lock,
+                                                  size: 10,
+                                                  color: Colors.orangeAccent,
+                                                ),
+                                              // Reorder up
+                                              if (index > 0)
+                                                InkWell(
+                                                  onTap: () => widget.controller.reorderTrack(index, index - 1),
+                                                  child: const Icon(
+                                                    Icons.arrow_drop_up,
+                                                    size: 14,
+                                                    color: Colors.white54,
+                                                  ),
+                                                ),
+                                              // Reorder down
+                                              if (index < tracksCount - 1)
+                                                InkWell(
+                                                  onTap: () => widget.controller.reorderTrack(index, index + 1),
+                                                  child: const Icon(
+                                                    Icons.arrow_drop_down,
+                                                    size: 14,
+                                                    color: Colors.white54,
+                                                  ),
+                                                ),
+                                              // Delete track
+                                              InkWell(
+                                                onTap: () => widget.controller.deleteTrack(track),
+                                                child: const Icon(
+                                                  Icons.close,
+                                                  size: 11,
+                                                  color: Colors.white38,
                                                 ),
                                               ),
-                                            ),
-                                            // Mute (Audio only)
-                                            if (track.type == 'audio') ...[
-                                              const SizedBox(width: 6),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 6),
+                                          Row(
+                                            children: [
+                                              // Lock / Unlock button
                                               Tooltip(
-                                                message: track.isMuted
-                                                    ? 'Unmute Track'
-                                                    : 'Mute Track',
+                                                message: track.isLocked
+                                                    ? 'Unlock Track'
+                                                    : 'Lock Track',
                                                 child: InkWell(
                                                   onTap: () => widget.controller
-                                                      .toggleTrackMute(track),
+                                                      .toggleTrackLock(track),
                                                   child: Icon(
-                                                    track.isMuted
-                                                        ? Icons.volume_off
-                                                        : Icons.volume_up,
+                                                    track.isLocked
+                                                        ? Icons.lock
+                                                        : Icons.lock_open,
                                                     size: 14,
-                                                    color: track.isMuted
+                                                    color: track.isLocked
+                                                        ? Colors.orangeAccent
+                                                        : Colors.white38,
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 6),
+                                              // Hide / Show button
+                                              Tooltip(
+                                                message: track.isHidden
+                                                    ? 'Show Track'
+                                                    : 'Hide Track',
+                                                child: InkWell(
+                                                  onTap: () => widget.controller
+                                                      .toggleTrackVisibility(
+                                                        track,
+                                                      ),
+                                                  child: Icon(
+                                                    track.isHidden
+                                                        ? Icons.visibility_off
+                                                        : Icons.visibility,
+                                                    size: 14,
+                                                    color: track.isHidden
                                                         ? Colors.redAccent
                                                         : Colors.white38,
                                                   ),
                                                 ),
                                               ),
+                                              // Mute (Audio and Video tracks)
+                                              if (track.type == 'audio' || track.type == 'video') ...[
+                                                const SizedBox(width: 6),
+                                                Tooltip(
+                                                  message: track.isMuted
+                                                      ? 'Unmute Track'
+                                                      : 'Mute Track',
+                                                  child: InkWell(
+                                                    onTap: () => widget.controller
+                                                        .toggleTrackMute(track),
+                                                    child: Icon(
+                                                      track.isMuted
+                                                          ? Icons.volume_off
+                                                          : Icons.volume_up,
+                                                      size: 14,
+                                                      color: track.isMuted
+                                                          ? Colors.redAccent
+                                                          : Colors.white38,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
                                             ],
-                                          ],
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    // Track Content
+                                    Expanded(
+                                      child: TimelineTrackWidget(
+                                        track: track,
+                                        controller: widget.controller,
+                                        pixelsPerSecond: pixelsPerSecond,
+                                      ),
+                                    ),
+                                  ],
+                                );
+                              }),
+                              // Add Track Action Bar
+                              Container(
+                                width: 100,
+                                height: 26,
+                                margin: const EdgeInsets.symmetric(vertical: 2.0),
+                                child: PopupMenuButton<String>(
+                                  tooltip: 'Add Track',
+                                  onSelected: (type) => widget.controller.addTrack(type),
+                                  color: Colors.grey[900],
+                                  itemBuilder: (context) => [
+                                    const PopupMenuItem(
+                                      value: 'video',
+                                      child: Text('+ Video Track', style: TextStyle(color: Colors.white, fontSize: 12)),
+                                    ),
+                                    const PopupMenuItem(
+                                      value: 'audio',
+                                      child: Text('+ Audio Track', style: TextStyle(color: Colors.white, fontSize: 12)),
+                                    ),
+                                    const PopupMenuItem(
+                                      value: 'caption',
+                                      child: Text('+ Caption Track', style: TextStyle(color: Colors.white, fontSize: 12)),
+                                    ),
+                                    const PopupMenuItem(
+                                      value: 'text',
+                                      child: Text('+ Text Track', style: TextStyle(color: Colors.white, fontSize: 12)),
+                                    ),
+                                  ],
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      color: Colors.black54,
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(color: Colors.white24),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(Icons.add, size: 12, color: Colors.white70),
+                                        SizedBox(width: 3),
+                                        Text(
+                                          'Track',
+                                          style: TextStyle(
+                                            color: Colors.white70,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.bold,
+                                          ),
                                         ),
                                       ],
                                     ),
                                   ),
-                                  // Track Content
-                                  Expanded(
-                                    child: TimelineTrackWidget(
-                                      track: track,
-                                      controller: widget.controller,
-                                      pixelsPerSecond: pixelsPerSecond,
-                                    ),
-                                  ),
-                                ],
-                              );
-                            }).toList(),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -216,7 +301,7 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
                 ),
                 // Playhead
                 Positioned.fill(
-                  left: 100, // Offset by track header width
+                  left: 100, // Offset by track header width (100)
                   child: ClipRect(
                     child: Stack(
                       children: [

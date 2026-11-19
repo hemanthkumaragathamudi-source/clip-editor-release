@@ -379,14 +379,25 @@ def build_ffmpeg_command(
 
     # 2. Video Clips
     video_tracks = [t for t in project.tracks if t.type == "video" and not t.isHidden]
+    # Stacking order: upper video tracks (index 0) appear in foreground (highest z-index),
+    # lower video tracks appear in background (lowest z-index, overlaid onto canvas first).
+    num_video_tracks = len(video_tracks)
+    track_z_order_map = {
+        track.id: (num_video_tracks - 1 - idx)
+        for idx, track in enumerate(video_tracks)
+    }
+
     video_clips_to_render: List[tuple[TimelineTrackModel, TimelineClipModel]] = []
     for track in video_tracks:
         for clip in track.clips:
             if clip.mediaAssetId in asset_map:
                 video_clips_to_render.append((track, clip))
 
-    # Sort video clips by timeline start time
-    video_clips_to_render.sort(key=lambda x: x[1].timelineStartTime)
+    # Sort video clips primarily by Z-order (background tracks first, foreground tracks on top),
+    # and secondary by timeline start time within each layer.
+    video_clips_to_render.sort(
+        key=lambda x: (track_z_order_map.get(x[0].id, 0), x[1].timelineStartTime)
+    )
 
     video_clip_idx = 0
     for track, clip in video_clips_to_render:

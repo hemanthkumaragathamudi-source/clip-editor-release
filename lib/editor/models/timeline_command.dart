@@ -290,3 +290,88 @@ class AddClipsBatchCommand extends TimelineCommand {
     track.clips.removeWhere((c) => clipIds.contains(c.id));
   }
 }
+
+/// Command to add a track to the project.
+class AddTrackCommand extends TimelineCommand {
+  final EditorProject project;
+  final TimelineTrack track;
+  final int? index;
+
+  AddTrackCommand({
+    required this.project,
+    required this.track,
+    this.index,
+  });
+
+  @override
+  void execute() {
+    if (index != null && index! >= 0 && index! <= project.tracks.length) {
+      project.tracks.insert(index!, track);
+    } else {
+      project.tracks.add(track);
+    }
+  }
+
+  @override
+  void undo() {
+    project.tracks.removeWhere((t) => t.id == track.id);
+  }
+}
+
+/// Command to delete a track from the project.
+class DeleteTrackCommand extends TimelineCommand {
+  final EditorProject project;
+  final TimelineTrack track;
+  late final int originalIndex;
+
+  DeleteTrackCommand({
+    required this.project,
+    required this.track,
+  }) {
+    originalIndex = project.tracks.indexOf(track);
+  }
+
+  @override
+  void execute() {
+    project.tracks.remove(track);
+  }
+
+  @override
+  void undo() {
+    if (originalIndex >= 0 && originalIndex <= project.tracks.length) {
+      project.tracks.insert(originalIndex, track);
+    } else {
+      project.tracks.add(track);
+    }
+  }
+}
+
+/// Command to reorder tracks in the project.
+class ReorderTrackCommand extends TimelineCommand {
+  final EditorProject project;
+  final int oldIndex;
+  final int newIndex;
+
+  ReorderTrackCommand({
+    required this.project,
+    required this.oldIndex,
+    required this.newIndex,
+  });
+
+  @override
+  void execute() {
+    if (oldIndex < 0 || oldIndex >= project.tracks.length) return;
+    final clampedNewIndex = newIndex.clamp(0, project.tracks.length - 1);
+    final track = project.tracks.removeAt(oldIndex);
+    project.tracks.insert(clampedNewIndex, track);
+  }
+
+  @override
+  void undo() {
+    final clampedNewIndex = newIndex.clamp(0, project.tracks.length - 1);
+    if (clampedNewIndex < 0 || clampedNewIndex >= project.tracks.length) return;
+    final track = project.tracks.removeAt(clampedNewIndex);
+    final clampedOldIndex = oldIndex.clamp(0, project.tracks.length);
+    project.tracks.insert(clampedOldIndex, track);
+  }
+}

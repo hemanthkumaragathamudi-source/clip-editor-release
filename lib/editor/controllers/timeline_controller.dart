@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
 import '../models/project_models.dart';
 import 'command_history.dart';
 import '../models/timeline_command.dart';
@@ -363,6 +364,40 @@ class TimelineController extends ChangeNotifier {
   void setTrackVolume(TimelineTrack track, double volume) {
     track.volume = volume.clamp(0.0, 1.0);
     notifyListeners();
+  }
+
+  /// Adds a new track of [type] to the project.
+  /// For video tracks, defaults to unmuted with volume 1.0.
+  TimelineTrack addTrack(String type, {int? index}) {
+    if (_project == null) throw StateError('No project loaded');
+    final uniqueId = 't-$type-${const Uuid().v4().substring(0, 8)}';
+    final newTrack = TimelineTrack(
+      id: uniqueId,
+      type: type,
+      clips: [],
+      isMuted: false,
+      isLocked: false,
+      isHidden: false,
+      volume: 1.0,
+    );
+    executeCommand(AddTrackCommand(project: _project!, track: newTrack, index: index));
+    return newTrack;
+  }
+
+  /// Deletes [track] from the project.
+  void deleteTrack(TimelineTrack track) {
+    if (_project == null) return;
+    if (_selectedClipId != null && track.clips.any((c) => c.id == _selectedClipId)) {
+      _selectedClipId = null;
+    }
+    executeCommand(DeleteTrackCommand(project: _project!, track: track));
+  }
+
+  /// Reorders track from [oldIndex] to [newIndex].
+  void reorderTrack(int oldIndex, int newIndex) {
+    if (_project == null) return;
+    if (oldIndex == newIndex) return;
+    executeCommand(ReorderTrackCommand(project: _project!, oldIndex: oldIndex, newIndex: newIndex));
   }
 
   /// Steps playhead forward or backward by [frames] at given [fps].

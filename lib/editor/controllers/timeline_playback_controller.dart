@@ -4,6 +4,7 @@ import '../models/project_models.dart';
 import '../../services/media_player_service.dart';
 import '../../services/mock_media_player_service.dart';
 import '../../services/native_media_player_service.dart';
+import '../../services/player_pool_manager.dart';
 import 'timeline_controller.dart';
 
 typedef AudioPlayerFactory = MediaPlayerService Function();
@@ -19,6 +20,7 @@ class TimelinePlaybackController extends ChangeNotifier {
   final TimelineController timelineController;
   final MediaPlayerService mediaPlayerService;
   final AudioPlayerFactory? audioPlayerFactory;
+  final PlayerPoolManager poolManager;
 
   bool _isPlaying = false;
   bool get isPlaying => _isPlaying;
@@ -42,11 +44,26 @@ class TimelinePlaybackController extends ChangeNotifier {
   /// Exposed for testing multi-track audio mixing.
   Map<String, MediaPlayerService> get audioTrackPlayers => _audioTrackPlayers;
 
+  // Multi-video track player pool leases
+  final Map<String, TrackLease> _activeVideoLeases = {};
+  Map<String, TrackLease> get activeVideoLeases => Map.unmodifiable(_activeVideoLeases);
+
+  final Set<String> _overflowUnleasedTracks = {};
+  Set<String> get overflowUnleasedTracks => Set.unmodifiable(_overflowUnleasedTracks);
+
+  final Map<String, String?> _secondaryTrackLoadedAsset = {};
+
+  /// The primary player pool handle (Slot 0).
+  PlayerPoolHandle get slot0Handle => poolManager.handles['slot-0']!;
+
   Timer? _playbackTimer;
   final Stopwatch _stopwatch = Stopwatch();
   int _lastStopwatchMs = 0;
 
   bool _disposed = false;
+  bool _isShuttingDown = false;
+  bool get isShuttingDown => _isShuttingDown;
+
   double _lastObservedPlayhead = 0.0;
   bool _isInternalPlayheadUpdate = false;
 
@@ -65,7 +82,15 @@ class TimelinePlaybackController extends ChangeNotifier {
     required this.timelineController,
     required this.mediaPlayerService,
     this.audioPlayerFactory,
-  }) {
+    PlayerPoolManager? poolManager,
+  }) : poolManager = poolManager ??
+            PlayerPoolManager(
+              playerFactory: audioPlayerFactory ??
+                  (mediaPlayerService is MockMediaPlayerService
+                      ? () => MockMediaPlayerService()
+                      : null),
+            ) {
+    this.poolManager.registerPrimaryPlayer(mediaPlayerService);
     timelineController.addListener(_onTimelineControllerChanged);
     _syncWithTimeline(timelineController.playheadPosition, forceSeek: true);
   }
@@ -95,18 +120,8 @@ class TimelinePlaybackController extends ChangeNotifier {
         _syncWithTimeline(currentPos, forceSeek: true);
       }
     } else if (!_isPlaying) {
-      // Refresh active video and audio clip references when properties/project change while paused
-      final updatedClip = getActiveClipAt(currentPos, trackType: 'video');
-      if (updatedClip != null) {
-        _activeClip = updatedClip;
-        _activeAsset = getAssetForClip(updatedClip);
-        _isGap = false;
-      } else {
-        _activeClip = null;
-        _activeAsset = null;
-        _isGap = true;
-      }
-      notifyListeners();
+      // Refresh active video, secondary leases, and audio players when properties/project change while paused
+      _syncWithTimeline(currentPos);
     }
   }
 
@@ -225,8 +240,61 @@ class TimelinePlaybackController extends ChangeNotifier {
     }
   }
 
+  /// Updates video track leases based on track priority (upper tracks foreground, lower background).
+  void _updateVideoTrackLeases() {
+    final currentProject = project;
+    if (currentProject == null) return;
+
+    final visibleVideoTracks = currentProject.tracks
+        .where((t) => t.type == 'video' && !t.isHidden)
+        .toList();
+
+    final activeTrackIds = visibleVideoTracks.map((t) => t.id).toSet();
+
+    // Release leases for tracks that are no longer visible or deleted
+    final releasedTracks = _activeVideoLeases.keys
+        .where((id) => !activeTrackIds.contains(id))
+        .toList();
+    for (final trackId in releasedTracks) {
+      _activeVideoLeases.remove(trackId);
+      _secondaryTrackLoadedAsset.remove(trackId);
+      poolManager.releaseLease(trackId);
+    }
+    _overflowUnleasedTracks.removeWhere((id) => !activeTrackIds.contains(id));
+
+    // Phase 5B correction: When track ordering changes and a secondary video track
+    // becomes the foreground track (visibleVideoTracks[0]), immediately and safely
+    // release its former secondary player lease.
+    if (visibleVideoTracks.isNotEmpty) {
+      final foregroundTrackId = visibleVideoTracks[0].id;
+      if (_activeVideoLeases.containsKey(foregroundTrackId)) {
+        _activeVideoLeases.remove(foregroundTrackId);
+        _secondaryTrackLoadedAsset.remove(foregroundTrackId);
+        poolManager.releaseLease(foregroundTrackId);
+      }
+      _overflowUnleasedTracks.remove(foregroundTrackId);
+    }
+
+    // Foreground track (top-most visible video track) uses slot-0 (primary player)
+    // Secondary tracks (indices 1..) lease secondary players from pool
+    for (int i = 1; i < visibleVideoTracks.length; i++) {
+      final track = visibleVideoTracks[i];
+      if (!_activeVideoLeases.containsKey(track.id)) {
+        final lease = poolManager.acquireLease(track.id);
+        if (lease != null) {
+          _activeVideoLeases[track.id] = lease;
+          _overflowUnleasedTracks.remove(track.id);
+        } else {
+          _overflowUnleasedTracks.add(track.id);
+        }
+      }
+    }
+  }
+
   /// Synchronizes media player state with the timeline at [timelineTime].
   void _syncWithTimeline(double timelineTime, {bool forceSeek = false}) {
+    _updateVideoTrackLeases();
+
     // 1. Synchronize primary video player
     final clip = getActiveClipAt(timelineTime, trackType: 'video');
 
@@ -280,7 +348,80 @@ class TimelinePlaybackController extends ChangeNotifier {
       mediaPlayerService.pause();
     }
 
-    // 2. Synchronize multi-track audio players
+    // 2. Synchronize secondary video players (background video tracks)
+    final currentProject = project;
+    for (final entry in _activeVideoLeases.entries) {
+      final trackId = entry.key;
+      final lease = entry.value;
+
+      PlayerPoolHandle? handle;
+      for (final h in poolManager.handles.values) {
+        if (h.activeLease?.matches(lease) == true) {
+          handle = h;
+          break;
+        }
+      }
+      if (handle == null) continue;
+
+      TimelineTrack? track;
+      if (currentProject != null) {
+        for (final t in currentProject.tracks) {
+          if (t.id == trackId) {
+            track = t;
+            break;
+          }
+        }
+      }
+      if (track == null || track.isHidden) {
+        handle.player.pause();
+        continue;
+      }
+
+      TimelineClip? secClip;
+      for (final c in track.clips) {
+        if (timelineTime >= c.timelineStartTime &&
+            timelineTime < c.timelineStartTime + c.timelineDuration) {
+          secClip = c;
+          break;
+        }
+      }
+
+      if (secClip != null) {
+        final asset = getAssetForClip(secClip);
+        if (asset != null && asset.path.isNotEmpty) {
+          final lastPath = _secondaryTrackLoadedAsset[trackId];
+          final assetChanged = lastPath != asset.path;
+          if (assetChanged) {
+            handle.player.open(asset.path);
+            _secondaryTrackLoadedAsset[trackId] = asset.path;
+          }
+
+          final speed = secClip.playbackSpeed > 0 ? secClip.playbackSpeed : 1.0;
+          handle.player.setPlaybackRate(speed);
+
+          // Embedded audio rule: Mute secondary video tracks so only foreground track plays audio
+          handle.player.setVolume(0.0);
+
+          final sourceTime = mapTimelineToSourceTime(secClip, timelineTime);
+          if (forceSeek || assetChanged) {
+            final seekMs = (sourceTime * 1000).clamp(0, double.infinity).toInt();
+            handle.player.seek(Duration(milliseconds: seekMs));
+          }
+
+          if (_isPlaying) {
+            handle.player.play();
+          } else {
+            handle.player.pause();
+          }
+        } else {
+          handle.player.pause();
+        }
+      } else {
+        handle.player.pause();
+      }
+    }
+
+    // 3. Synchronize multi-track audio players
     _syncAudioTracks(timelineTime, forceSeek: forceSeek);
 
     notifyListeners();
@@ -296,7 +437,19 @@ class TimelinePlaybackController extends ChangeNotifier {
       return;
     }
 
-    final audioTracks = currentProject.tracks.where((t) => t.type == 'audio');
+    final audioTracks = currentProject.tracks.where((t) => t.type == 'audio').toList();
+    final activeAudioTrackIds = audioTracks.map((t) => t.id).toSet();
+
+    // Clean up stale audio players if audio tracks were deleted
+    final staleAudioPlayerIds = _audioTrackPlayers.keys
+        .where((id) => !activeAudioTrackIds.contains(id))
+        .toList();
+    for (final id in staleAudioPlayerIds) {
+      final p = _audioTrackPlayers.remove(id);
+      p?.pause();
+      p?.dispose();
+      _audioTrackStates.remove(id);
+    }
 
     for (final track in audioTracks) {
       // If track is hidden, pause its player if any
@@ -450,6 +603,11 @@ class TimelinePlaybackController extends ChangeNotifier {
       final speed = _activeClip!.playbackSpeed > 0 ? _activeClip!.playbackSpeed : 1.0;
       mediaPlayerService.setPlaybackRate(speed);
     }
+    for (final handle in poolManager.handles.values) {
+      if (handle.handleId != 'slot-0') {
+        handle.player.pause();
+      }
+    }
     for (final player in _audioTrackPlayers.values) {
       player.pause();
     }
@@ -512,6 +670,60 @@ class TimelinePlaybackController extends ChangeNotifier {
 
     final adjustedRate = (nominalSpeed * targetNudgeFactor).clamp(0.25, 16.0);
     mediaPlayerService.setPlaybackRate(adjustedRate);
+
+    // Also correct drift on secondary video players
+    final currentProj = project;
+    if (currentProj != null) {
+      for (final entry in _activeVideoLeases.entries) {
+        final trackId = entry.key;
+        final lease = entry.value;
+
+        PlayerPoolHandle? handle;
+        for (final h in poolManager.handles.values) {
+          if (h.activeLease?.matches(lease) == true) {
+            handle = h;
+            break;
+          }
+        }
+        if (handle == null) continue;
+
+        TimelineTrack? track;
+        for (final t in currentProj.tracks) {
+          if (t.id == trackId) {
+            track = t;
+            break;
+          }
+        }
+        if (track == null || track.isHidden) continue;
+
+        TimelineClip? secClip;
+        for (final c in track.clips) {
+          if (timelinePos >= c.timelineStartTime &&
+              timelinePos < c.timelineStartTime + c.timelineDuration) {
+            secClip = c;
+            break;
+          }
+        }
+        if (secClip != null) {
+          final expectedSec = mapTimelineToSourceTime(secClip, timelinePos);
+          final actualSec = handle.player.position.inMicroseconds / 1000000.0;
+          final drift = actualSec - expectedSec;
+          final secNominalSpeed = secClip.playbackSpeed > 0 ? secClip.playbackSpeed : 1.0;
+          if (drift.abs() > driftHardThresholdSeconds) {
+            final seekMs = (expectedSec * 1000).clamp(0, double.infinity).toInt();
+            handle.player.seek(Duration(milliseconds: seekMs));
+            handle.player.setPlaybackRate(secNominalSpeed);
+          } else if (drift.abs() > driftDeadbandSeconds) {
+            final nudge = (-drift * 0.2).clamp(-0.05, 0.05);
+            handle.player.setPlaybackRate((secNominalSpeed * (1.0 + nudge)).clamp(0.25, 16.0));
+          } else {
+            if (handle.player.playbackRate != secNominalSpeed) {
+              handle.player.setPlaybackRate(secNominalSpeed);
+            }
+          }
+        }
+      }
+    }
   }
 
   void _checkAndCorrectAudioDrift(TimelineTrack track, TimelineClip clip, double timelinePos) {
@@ -645,6 +857,24 @@ class TimelinePlaybackController extends ChangeNotifier {
     }
   }
 
+  /// Executes the orderly 7-phase shutdown protocol for the controller and secondary players.
+  Future<void> shutdown() async {
+    if (_isShuttingDown) return;
+    _isShuttingDown = true;
+
+    pause();
+
+    // Dispose audio players synchronously before awaiting pool shutdown
+    for (final player in _audioTrackPlayers.values) {
+      player.dispose();
+    }
+    _audioTrackPlayers.clear();
+    _audioTrackStates.clear();
+
+    // Orderly shutdown of secondary pool players (Slots 1–3)
+    await poolManager.shutdown();
+  }
+
   @override
   void dispose() {
     _disposed = true;
@@ -657,6 +887,7 @@ class TimelinePlaybackController extends ChangeNotifier {
     }
     _audioTrackPlayers.clear();
     _audioTrackStates.clear();
+    shutdown();
     super.dispose();
   }
 }

@@ -1074,3 +1074,141 @@ def test_batch_3_combined_transforms_ffmpeg_render_execution(temp_video_file):
                 os.remove(f)
     finally:
         _safe_remove(out_path)
+
+
+# --- Phase 5C: Multi-Video Layer Compositing & Stacking Order Tests ---
+
+def test_multi_video_stacking_order_upper_tracks_on_top(temp_video_file):
+    """Verify that upper video tracks (index 0) composite on top of lower video tracks (index 1),
+    regardless of clip start times."""
+    project = EditorProjectModel(
+        id="proj-p5c-stacking",
+        mediaAssets=[
+            MediaAssetModel(id="a-vid-1", path=temp_video_file, type="video", durationSeconds=5.0),
+            MediaAssetModel(id="a-vid-2", path=temp_video_file, type="video", durationSeconds=5.0),
+        ],
+        tracks=[
+            # Upper track (index 0): Foreground layer, starts at t=2.0
+            TimelineTrackModel(
+                id="t-foreground", type="video",
+                clips=[
+                    TimelineClipModel(
+                        id="c-fg", mediaAssetId="a-vid-1",
+                        timelineStartTime=2.0, sourceStartTime=0.0, sourceDuration=3.0,
+                        scale=0.5,
+                    )
+                ]
+            ),
+            # Lower track (index 1): Background layer, starts earlier at t=0.0
+            TimelineTrackModel(
+                id="t-background", type="video",
+                clips=[
+                    TimelineClipModel(
+                        id="c-bg", mediaAssetId="a-vid-2",
+                        timelineStartTime=0.0, sourceStartTime=0.0, sourceDuration=5.0,
+                        scale=1.0,
+                    )
+                ]
+            ),
+        ]
+    )
+    req = TimelineRenderRequest(project=project, output_path="out.mp4")
+    cmd, _, _ = build_ffmpeg_command(req, tempfile.gettempdir())
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    # In filter complex, canvas_base must be overlaid with background first, then foreground
+    # v_prep_0 corresponds to t-background (z-order 0), next_v_label canvas_v_0
+    # v_prep_1 corresponds to t-foreground (z-order 1), overlaid onto canvas_v_0 -> canvas_v_1
+    assert "[canvas_base][v_prep_0]overlay=" in fc
+    assert "[canvas_v_0][v_prep_1]overlay=" in fc
+
+
+def test_multi_video_stacking_order_reverse_start_times(temp_video_file):
+    """Verify that stacking order holds even when foreground clip starts before background clip."""
+    project = EditorProjectModel(
+        id="proj-p5c-reverse",
+        mediaAssets=[
+            MediaAssetModel(id="a-vid-1", path=temp_video_file, type="video", durationSeconds=5.0),
+            MediaAssetModel(id="a-vid-2", path=temp_video_file, type="video", durationSeconds=5.0),
+        ],
+        tracks=[
+            # Foreground clip starts at t=0.0
+            TimelineTrackModel(
+                id="t-fg", type="video",
+                clips=[
+                    TimelineClipModel(
+                        id="c-fg", mediaAssetId="a-vid-1",
+                        timelineStartTime=0.0, sourceStartTime=0.0, sourceDuration=4.0,
+                    )
+                ]
+            ),
+            # Background clip starts later at t=1.0
+            TimelineTrackModel(
+                id="t-bg", type="video",
+                clips=[
+                    TimelineClipModel(
+                        id="c-bg", mediaAssetId="a-vid-2",
+                        timelineStartTime=1.0, sourceStartTime=0.0, sourceDuration=4.0,
+                    )
+                ]
+            ),
+        ]
+    )
+    req = TimelineRenderRequest(project=project, output_path="out.mp4")
+    cmd, _, _ = build_ffmpeg_command(req, tempfile.gettempdir())
+    fc = cmd[cmd.index("-filter_complex") + 1]
+
+    # Background track is overlaid onto canvas_base first, then foreground is overlaid on top
+    assert "[canvas_base][v_prep_0]overlay=" in fc
+    assert "[canvas_v_0][v_prep_1]overlay=" in fc
+
+
+def test_multi_video_render_execution_with_overlapping_layers(temp_video_file):
+    """End-to-end integration test: execute FFmpeg render with overlapping video layers in Z-order."""
+    fd, out_path = tempfile.mkstemp(suffix=".mp4")
+    os.close(fd)
+    try:
+        project = EditorProjectModel(
+            id="proj-p5c-render",
+            mediaAssets=[
+                MediaAssetModel(id="a-vid-1", path=temp_video_file, type="video", durationSeconds=1.0),
+            ],
+            exportSettings=ExportSettingsModel(resolutionWidth=320, resolutionHeight=240, fps=25),
+            tracks=[
+                # Foreground PiP (scale 0.5, translated)
+                TimelineTrackModel(
+                    id="t-pip", type="video",
+                    clips=[
+                        TimelineClipModel(
+                            id="c-pip", mediaAssetId="a-vid-1",
+                            timelineStartTime=0.0, sourceStartTime=0.0, sourceDuration=1.0,
+                            posX=0.3, posY=0.3, scale=0.5,
+                        )
+                    ]
+                ),
+                # Background full-screen
+                TimelineTrackModel(
+                    id="t-bg", type="video",
+                    clips=[
+                        TimelineClipModel(
+                            id="c-bg", mediaAssetId="a-vid-1",
+                            timelineStartTime=0.0, sourceStartTime=0.0, sourceDuration=1.0,
+                            scale=1.0,
+                        )
+                    ]
+                ),
+            ]
+        )
+        req = TimelineRenderRequest(project=project, output_path=out_path, overwrite=True)
+        cmd, _, temp_files = build_ffmpeg_command(req, tempfile.gettempdir())
+
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        assert result.returncode == 0, f"FFmpeg failed with stderr:\n{result.stderr}"
+        assert os.path.exists(out_path)
+        assert os.path.getsize(out_path) > 0
+
+        for f in temp_files:
+            if os.path.exists(f):
+                os.remove(f)
+    finally:
+        _safe_remove(out_path)

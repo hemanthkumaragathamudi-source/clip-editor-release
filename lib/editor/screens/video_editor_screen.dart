@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../services/backend_service.dart';
 import '../../services/media_player_service.dart';
+import '../../services/player_pool_manager.dart';
 import '../../services/transcription_repository.dart';
 import '../controllers/timeline_controller.dart';
 import '../controllers/timeline_playback_controller.dart';
@@ -43,6 +44,8 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   late final TimelinePlaybackController _playbackController;
   late final ProjectStorageService _projectStorageService;
   late final BackendService _backendService;
+  final PrimaryPlayerDisposalCoordinator _primaryDisposalCoordinator =
+      PrimaryPlayerDisposalCoordinator();
 
   EditorProject? get _currentProject => _timelineController.project;
 
@@ -52,10 +55,14 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   TimelineController get timelineController => _timelineController;
   @visibleForTesting
   BackendService get backendService => _backendService;
+  @visibleForTesting
+  PrimaryPlayerDisposalCoordinator get primaryDisposalCoordinator =>
+      _primaryDisposalCoordinator;
 
   @override
   void initState() {
     super.initState();
+    _primaryDisposalCoordinator.attach();
     _timelineController = TimelineController();
     _projectStorageService =
         widget.projectStorageService ?? ProjectStorageService();
@@ -97,6 +104,10 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   void dispose() {
     _playbackController.removeListener(_onPlaybackStateChanged);
     _timelineController.removeListener(_onTimelineStateChanged);
+    _primaryDisposalCoordinator.coordinatePrimaryDisposal(
+      slot0Handle: _playbackController.slot0Handle,
+      primaryPlayer: widget.mediaPlayerService,
+    );
     _playbackController.dispose();
     _timelineController.dispose();
     if (widget.backendService == null) {
@@ -989,6 +1000,69 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     return fallback;
   }
 
+  Widget _buildMissingAssetPlaceholder(String path) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.warning_amber_rounded,
+              color: Colors.amber,
+              size: 48,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Media file missing:\n$path',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.amber),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOverflowPlaceholder(TimelineTrack track, TimelineClip clip) {
+    return Center(
+      child: Container(
+        margin: const EdgeInsets.all(16),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: Colors.black87,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: Colors.amberAccent,
+            width: 1.5,
+            style: BorderStyle.solid,
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.layers_clear, color: Colors.amberAccent, size: 28),
+            const SizedBox(height: 6),
+            Text(
+              'Video Track "${track.id}"',
+              style: const TextStyle(
+                color: Colors.amberAccent,
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 2),
+            const Text(
+              'Decoder limit reached (4 max) — layer available in export',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white70, fontSize: 10),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildVideoPreview() {
     final project = _currentProject;
     // If no project or no media assets at all
@@ -1005,53 +1079,9 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     }
 
     final playhead = _timelineController.playheadPosition;
-    final activeVideoClip = _playbackController.getActiveClipAt(
-          playhead,
-          trackType: 'video',
-        ) ??
-        _playbackController.activeClip;
-
-    // Base video/gap layer
-    Widget baseVideoLayer;
-    if (_playbackController.activeAsset?.isMissing == true) {
-      baseVideoLayer = Center(
-        child: Padding(
-          padding: const EdgeInsets.all(16.0),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(
-                Icons.warning_amber_rounded,
-                color: Colors.amber,
-                size: 48,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Media file missing:\n${_playbackController.activeAsset!.path}',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.amber),
-              ),
-            ],
-          ),
-        ),
-      );
-    } else if (activeVideoClip == null || _playbackController.isGap) {
-      baseVideoLayer = Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.space_bar, color: Colors.white24, size: 36),
-            const SizedBox(height: 6),
-            Text(
-              'Timeline Gap (${playhead.toStringAsFixed(2)}s)',
-              style: const TextStyle(color: Colors.white38, fontSize: 12),
-            ),
-          ],
-        ),
-      );
-    } else {
-      baseVideoLayer = widget.mediaPlayerService.buildVideoWidget();
-    }
+    final visibleVideoTracks = project.tracks
+        .where((t) => t.type == 'video' && !t.isHidden)
+        .toList();
 
     // Active text overlays at current playhead
     final textOverlays = <Widget>[];
@@ -1171,62 +1201,153 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
               final canvasWidth = constraints.maxWidth;
               final canvasHeight = constraints.maxHeight;
 
-              Widget compositedVideo = baseVideoLayer;
-              if (activeVideoClip != null &&
-                  !_playbackController.isGap &&
-                  _playbackController.activeAsset?.isMissing != true) {
-                final fade = _playbackController.calculateFadeFactor(
-                  activeVideoClip,
-                  playhead,
-                );
-                final effectiveOpacity = (activeVideoClip.opacity * fade).clamp(
-                  0.0,
-                  1.0,
-                );
+              // Composite video layers in Z-order: lower video tracks in background, upper in foreground
+              final videoLayers = <Widget>[];
+              final stackedVideoTracks = visibleVideoTracks.reversed.toList();
+
+              for (final track in stackedVideoTracks) {
+                TimelineClip? clip;
+                for (final c in track.clips) {
+                  if (playhead >= c.timelineStartTime && playhead < c.timelineEndTime) {
+                    clip = c;
+                    break;
+                  }
+                }
+                if (clip == null) continue;
+
+                Widget rawVideoWidget;
+                if (visibleVideoTracks.isNotEmpty && track.id == visibleVideoTracks[0].id) {
+                  // Foreground video track (Slot 0)
+                  if (_playbackController.activeAsset?.isMissing == true) {
+                    rawVideoWidget = _buildMissingAssetPlaceholder(_playbackController.activeAsset!.path);
+                  } else {
+                    rawVideoWidget = widget.mediaPlayerService.buildVideoWidget();
+                  }
+                } else if (_playbackController.activeVideoLeases.containsKey(track.id)) {
+                  // Secondary video track with active lease
+                  final lease = _playbackController.activeVideoLeases[track.id];
+                  PlayerPoolHandle? handle;
+                  for (final h in _playbackController.poolManager.handles.values) {
+                    if (h.activeLease?.matches(lease) == true) {
+                      handle = h;
+                      break;
+                    }
+                  }
+                  if (handle != null) {
+                    rawVideoWidget = handle.player.buildVideoWidget();
+                  } else {
+                    rawVideoWidget = const SizedBox.shrink();
+                  }
+                } else if (_playbackController.overflowUnleasedTracks.contains(track.id)) {
+                  // Video track exceeding 4-decoder reservation limit
+                  rawVideoWidget = _buildOverflowPlaceholder(track, clip);
+                } else {
+                  rawVideoWidget = const SizedBox.shrink();
+                }
+
+                // Apply clip transformations: scale, rotate, translate, opacity, and fade
+                final fade = _playbackController.calculateFadeFactor(clip, playhead);
+                final effectiveOpacity = (clip.opacity * fade).clamp(0.0, 1.0);
+
+                Widget transformed = rawVideoWidget;
 
                 // 1. Scale around center
-                if (activeVideoClip.scale != 1.0) {
-                  compositedVideo = Transform.scale(
-                    scale: activeVideoClip.scale,
+                if (clip.scale != 1.0) {
+                  transformed = Transform.scale(
+                    scale: clip.scale,
                     alignment: Alignment.center,
-                    child: compositedVideo,
+                    child: transformed,
                   );
                 }
 
-                // 2. Rotate around center (clockwise in degrees to radians)
-                if (activeVideoClip.rotation != 0.0) {
-                  compositedVideo = Transform.rotate(
-                    angle: activeVideoClip.rotation * math.pi / 180.0,
+                // 2. Rotate around center (clockwise degrees to radians)
+                if (clip.rotation != 0.0) {
+                  transformed = Transform.rotate(
+                    angle: clip.rotation * math.pi / 180.0,
                     alignment: Alignment.center,
-                    child: compositedVideo,
+                    child: transformed,
                   );
                 }
 
-                // 3. Translate in canvas space (normalized [-1.0, 1.0] mapping to [-canvasExtent/2, canvasExtent/2])
-                if (activeVideoClip.posX != 0.0 || activeVideoClip.posY != 0.0) {
-                  compositedVideo = Transform.translate(
+                // 3. Translate in canvas space
+                if (clip.posX != 0.0 || clip.posY != 0.0) {
+                  transformed = Transform.translate(
                     offset: Offset(
-                      activeVideoClip.posX * (canvasWidth / 2.0),
-                      activeVideoClip.posY * (canvasHeight / 2.0),
+                      clip.posX * (canvasWidth / 2.0),
+                      clip.posY * (canvasHeight / 2.0),
                     ),
-                    child: compositedVideo,
+                    child: transformed,
                   );
                 }
 
                 // 4. Opacity & Fade
                 if (effectiveOpacity < 1.0) {
-                  compositedVideo = Opacity(
+                  transformed = Opacity(
                     opacity: effectiveOpacity,
-                    child: compositedVideo,
+                    child: transformed,
                   );
                 }
+
+                videoLayers.add(transformed);
+              }
+
+              // If no video layers are active at current playhead, render timeline gap
+              if (videoLayers.isEmpty) {
+                videoLayers.add(
+                  Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.space_bar, color: Colors.white24, size: 36),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Timeline Gap (${playhead.toStringAsFixed(2)}s)',
+                          style: const TextStyle(color: Colors.white38, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }
+
+              // Warning badge for overflow layers available in export
+              Widget? overflowBadge;
+              if (_playbackController.overflowUnleasedTracks.isNotEmpty) {
+                overflowBadge = Positioned(
+                  top: 10,
+                  right: 10,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.black87,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.amber, width: 1),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.warning_amber_rounded, size: 14, color: Colors.amber),
+                        SizedBox(width: 5),
+                        Text(
+                          'Overflow layers available in export',
+                          style: TextStyle(
+                            color: Colors.amber,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
               }
 
               return ClipRect(
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    compositedVideo,
+                    ...videoLayers,
+                    ?overflowBadge,
                     ...textOverlays,
                     ...captionWidgets,
                   ],
