@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../controllers/timeline_controller.dart';
 import '../models/project_models.dart';
+import '../theme/editor_theme.dart';
 
 class PropertiesPanel extends StatefulWidget {
   final TimelineController controller;
@@ -58,7 +59,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         _syncControllers(selectedClip, project);
 
         return Material(
-          color: Colors.grey[200],
+          color: EditorTheme.panelSurface,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -67,10 +68,10 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
                   horizontal: 12,
                   vertical: 8,
                 ),
-                color: Colors.grey[300],
+                color: EditorTheme.secondarySurface,
                 child: Row(
                   children: [
-                    const Icon(Icons.tune, size: 18),
+                    const Icon(Icons.tune, size: 18, color: EditorTheme.accent),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -80,6 +81,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
                         style: const TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 13,
+                          color: EditorTheme.textPrimary,
                         ),
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -565,10 +567,10 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
             style: const TextStyle(
               fontWeight: FontWeight.bold,
               fontSize: 12,
-              color: Colors.black87,
+              color: EditorTheme.textPrimary,
             ),
           ),
-          const Divider(height: 4),
+          const Divider(height: 4, color: EditorTheme.border),
         ],
       ),
     );
@@ -584,7 +586,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
             flex: 2,
             child: Text(
               label,
-              style: const TextStyle(fontSize: 11, color: Colors.black54),
+              style: const TextStyle(fontSize: 11, color: EditorTheme.textSecondary),
               overflow: TextOverflow.ellipsis,
             ),
           ),
@@ -594,7 +596,11 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
             child: Text(
               value,
               textAlign: TextAlign.end,
-              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: EditorTheme.textPrimary,
+              ),
               overflow: TextOverflow.ellipsis,
             ),
           ),
@@ -622,13 +628,14 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
             children: [
               Text(
                 label,
-                style: const TextStyle(fontSize: 11, color: Colors.black54),
+                style: const TextStyle(fontSize: 11, color: EditorTheme.textSecondary),
               ),
               Text(
                 clampedVal.toStringAsFixed(2),
                 style: const TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
+                  color: EditorTheme.textPrimary,
                 ),
               ),
             ],

@@ -13,6 +13,11 @@ class TimelineController extends ChangeNotifier {
   double _playheadPosition = 0.0; // In seconds
   String? _selectedClipId;
 
+  /// Dedicated notifier for high-frequency playhead position changes.
+  /// Isolates playhead movement from project/clip structure rebuilds.
+  final ValueNotifier<double> playheadNotifier = ValueNotifier<double>(0.0);
+  ValueListenable<double> get playheadListenable => playheadNotifier;
+
   // Transient state for dragging
   TimelineClip? _dragInitialClip;
   TimelineClip? _dragCurrentClip;
@@ -20,6 +25,13 @@ class TimelineController extends ChangeNotifier {
   // Settings
   static const double minZoom = 0.1;
   static const double maxZoom = 10.0;
+  bool _isSnappingEnabled = true;
+  bool get isSnappingEnabled => _isSnappingEnabled;
+
+  void toggleSnapping() {
+    _isSnappingEnabled = !_isSnappingEnabled;
+    notifyListeners();
+  }
 
   // Getters
   EditorProject? get project => _project;
@@ -36,6 +48,7 @@ class TimelineController extends ChangeNotifier {
     _zoomLevel = 1.0;
     _scrollOffset = 0.0;
     _playheadPosition = 0.0;
+    playheadNotifier.value = 0.0;
     _selectedClipId = null;
     notifyListeners();
   }
@@ -51,8 +64,10 @@ class TimelineController extends ChangeNotifier {
   }
 
   void setPlayheadPosition(double timeInSeconds) {
-    _playheadPosition = timeInSeconds < 0 ? 0 : timeInSeconds;
-    notifyListeners();
+    _playheadPosition = timeInSeconds < 0 ? 0.0 : timeInSeconds;
+    if (playheadNotifier.value != _playheadPosition) {
+      playheadNotifier.value = _playheadPosition;
+    }
   }
 
   void selectClip(String? clipId) {
@@ -400,12 +415,33 @@ class TimelineController extends ChangeNotifier {
     executeCommand(ReorderTrackCommand(project: _project!, oldIndex: oldIndex, newIndex: newIndex));
   }
 
+  /// Returns the maximum end time across all tracks and clips in the project,
+  /// or 0.0 if there are no clips or no project loaded.
+  double get totalTimelineDuration {
+    if (_project == null) return 0.0;
+    double maxEnd = 0.0;
+    for (final track in _project!.tracks) {
+      for (final clip in track.clips) {
+        final end = clip.timelineStartTime + clip.timelineDuration;
+        if (end > maxEnd) {
+          maxEnd = end;
+        }
+      }
+    }
+    return maxEnd;
+  }
+
   /// Steps playhead forward or backward by [frames] at given [fps].
+  /// Clamped between 0.0 and the project's total timeline duration (or 0.0 if empty).
   void stepFrame(int frames, {double fps = 30.0}) {
+    if (fps <= 0) fps = 30.0;
     final stepSeconds = frames / fps;
-    setPlayheadPosition(
-      (playheadPosition + stepSeconds).clamp(0.0, double.infinity),
-    );
+    final maxDuration = totalTimelineDuration;
+    final targetPosition = playheadPosition + stepSeconds;
+    final clamped = maxDuration > 0
+        ? targetPosition.clamp(0.0, maxDuration)
+        : 0.0;
+    setPlayheadPosition(clamped);
   }
 
   /// Updates the project name.
@@ -450,7 +486,7 @@ class TimelineController extends ChangeNotifier {
   }
 
   double snapToPlayheadOrClips(double time, {double thresholdPixels = 10.0}) {
-    if (_project == null) return time;
+    if (_project == null || !_isSnappingEnabled) return time;
 
     // Convert pixel threshold to seconds based on current zoom
     const double pixelsPerSecond = 100.0;
@@ -520,5 +556,11 @@ class TimelineController extends ChangeNotifier {
       sourceDuration: duration,
       timelineStartTime: timelineStart,
     );
+  }
+
+  @override
+  void dispose() {
+    playheadNotifier.dispose();
+    super.dispose();
   }
 }

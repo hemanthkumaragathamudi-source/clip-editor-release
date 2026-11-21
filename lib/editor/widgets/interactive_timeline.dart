@@ -33,51 +33,85 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
 
         const double pixelsPerSecond = 100.0;
 
-        return GestureDetector(
-          // Important: track >1 pointers for scale to let child handle single pointer drag.
-          // If we use scale for both, it aggressively grabs the gesture arena.
-          onScaleStart: (details) {
-            _baseZoomLevel = widget.controller.zoomLevel;
-            _isScaling = details.pointerCount > 1;
-          },
-          onScaleUpdate: (details) {
-            if (details.pointerCount > 1) {
-              _isScaling = true;
-              widget.controller.setZoomLevel(_baseZoomLevel * details.scale);
-            } else if (!_isScaling && details.scale == 1.0) {
-              // Only handle drag if it's 1 finger and not scaling
-              if (details.focalPointDelta.dx != 0.0) {
-                widget.controller.setScrollOffset(
-                  widget.controller.scrollOffset - details.focalPointDelta.dx,
-                );
-              }
-            }
-          },
-          onScaleEnd: (details) {
-            _isScaling = false;
-          },
-          child: Container(
-            color: Colors.grey[900],
-            child: Stack(
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Ruler
-                    TimelineRuler(
-                      zoomLevel: widget.controller.zoomLevel,
-                      scrollOffset: widget.controller.scrollOffset,
-                      pixelsPerSecond: pixelsPerSecond,
-                    ),
+        return Container(
+          color: Colors.grey[900],
+          child: Stack(
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Ruler with 100px Header Corner for exact 1:1 coordinate alignment with tracks and playhead
+                  Row(
+                    children: [
+                      Container(
+                        width: 100,
+                        height: 30,
+                        color: Colors.grey[900],
+                        alignment: Alignment.center,
+                        child: const Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(Icons.access_time_rounded, size: 12, color: Colors.white54),
+                            SizedBox(width: 4),
+                            Text(
+                              'TRACKS',
+                              style: TextStyle(
+                                color: Colors.white54,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: 0.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        child: RepaintBoundary(
+                          child: TimelineRuler(
+                            zoomLevel: widget.controller.zoomLevel,
+                            scrollOffset: widget.controller.scrollOffset,
+                            pixelsPerSecond: pixelsPerSecond,
+                            onSeek: (time) {
+                              widget.controller.setPlayheadPosition(time);
+                            },
+                            onScrub: (time) {
+                              widget.controller.setPlayheadPosition(time);
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
 
-                    // Tracks
-                    Expanded(
-                      child: ClipRect(
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.vertical,
-                          physics: const ClampingScrollPhysics(),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                  // Tracks area wrapped in gestures for zoom and pan-scrolling
+                  Expanded(
+                    child: GestureDetector(
+                      onScaleStart: (details) {
+                        _baseZoomLevel = widget.controller.zoomLevel;
+                        _isScaling = details.pointerCount > 1;
+                      },
+                      onScaleUpdate: (details) {
+                        if (details.pointerCount > 1) {
+                          _isScaling = true;
+                          widget.controller.setZoomLevel(_baseZoomLevel * details.scale);
+                        } else if (!_isScaling && details.scale == 1.0) {
+                          if (details.focalPointDelta.dx != 0.0) {
+                            widget.controller.setScrollOffset(
+                              widget.controller.scrollOffset - details.focalPointDelta.dx,
+                            );
+                          }
+                        }
+                      },
+                      onScaleEnd: (details) {
+                        _isScaling = false;
+                      },
+                      child: RepaintBoundary(
+                        child: ClipRect(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.vertical,
+                            physics: const ClampingScrollPhysics(),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               ...widget.controller.project!.tracks.asMap().entries.map((entry) {
                                 final index = entry.key;
@@ -297,32 +331,40 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
                         ),
                       ),
                     ),
-                  ],
-                ),
-                // Playhead
-                Positioned.fill(
-                  left: 100, // Offset by track header width (100)
-                  child: ClipRect(
-                    child: Stack(
-                      children: [
-                        TimelinePlayhead(
-                          positionInSeconds: widget.controller.playheadPosition,
-                          pixelsPerSecond: pixelsPerSecond,
-                          zoomLevel: widget.controller.zoomLevel,
-                          scrollOffset: widget.controller.scrollOffset,
-                          onDragUpdate: (newPosition) {
-                            widget.controller.setPlayheadPosition(newPosition);
-                          },
-                        ),
-                      ],
-                    ),
                   ),
                 ),
+                ],
+              ),
+              // Playhead
+              Positioned.fill(
+                left: 100, // Offset by track header width (100)
+                child: ClipRect(
+                  child: ValueListenableBuilder<double>(
+                    valueListenable: widget.controller.playheadNotifier,
+                    builder: (context, playheadPos, _) {
+                      return RepaintBoundary(
+                        child: Stack(
+                          children: [
+                            TimelinePlayhead(
+                              positionInSeconds: playheadPos,
+                              pixelsPerSecond: pixelsPerSecond,
+                              zoomLevel: widget.controller.zoomLevel,
+                              scrollOffset: widget.controller.scrollOffset,
+                              onDragUpdate: (newPosition) {
+                                widget.controller.setPlayheadPosition(newPosition);
+                              },
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
               ],
             ),
-          ),
-        );
-      },
-    );
+          );
+        },
+      );
+    }
   }
-}

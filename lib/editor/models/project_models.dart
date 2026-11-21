@@ -55,6 +55,7 @@ class MediaAsset {
   final double durationSeconds;
   bool isMissing;
   List<double>? waveformPeaks;
+  final DateTime dateAdded;
 
   MediaAsset({
     required this.id,
@@ -63,7 +64,8 @@ class MediaAsset {
     this.durationSeconds = 0.0,
     this.isMissing = false,
     this.waveformPeaks,
-  });
+    DateTime? dateAdded,
+  }) : dateAdded = dateAdded ?? DateTime.now();
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -71,6 +73,7 @@ class MediaAsset {
     'type': type,
     'durationSeconds': durationSeconds,
     if (waveformPeaks != null) 'waveformPeaks': waveformPeaks,
+    'dateAdded': dateAdded.toIso8601String(),
   };
 
   factory MediaAsset.fromJson(Map<String, dynamic> json) {
@@ -82,6 +85,9 @@ class MediaAsset {
       waveformPeaks: (json['waveformPeaks'] as List<dynamic>?)
           ?.map((e) => (e as num).toDouble())
           .toList(),
+      dateAdded: json['dateAdded'] != null
+          ? DateTime.tryParse(json['dateAdded'] as String)
+          : null,
     );
   }
 }

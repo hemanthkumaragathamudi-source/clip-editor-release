@@ -4,24 +4,57 @@ class TimelineRuler extends StatelessWidget {
   final double zoomLevel;
   final double scrollOffset;
   final double pixelsPerSecond;
+  final ValueChanged<double>? onSeek;
+  final ValueChanged<double>? onScrub;
 
   const TimelineRuler({
     super.key,
     required this.zoomLevel,
     required this.scrollOffset,
     required this.pixelsPerSecond,
+    this.onSeek,
+    this.onScrub,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 30,
-      color: Colors.grey[850],
-      child: CustomPaint(
-        painter: RulerPainter(
-          zoomLevel: zoomLevel,
-          scrollOffset: scrollOffset,
-          pixelsPerSecond: pixelsPerSecond,
+    final double effectivePixels = pixelsPerSecond * zoomLevel;
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (details) {
+        if (effectivePixels > 0) {
+          final double time =
+              ((details.localPosition.dx + scrollOffset) / effectivePixels)
+                  .clamp(0.0, double.infinity);
+          onSeek?.call(time);
+        }
+      },
+      onPanStart: (details) {
+        if (effectivePixels > 0) {
+          final double time =
+              ((details.localPosition.dx + scrollOffset) / effectivePixels)
+                  .clamp(0.0, double.infinity);
+          onScrub?.call(time);
+        }
+      },
+      onPanUpdate: (details) {
+        if (effectivePixels > 0) {
+          final double time =
+              ((details.localPosition.dx + scrollOffset) / effectivePixels)
+                  .clamp(0.0, double.infinity);
+          onScrub?.call(time);
+        }
+      },
+      child: Container(
+        height: 30,
+        color: Colors.grey[850],
+        child: CustomPaint(
+          painter: RulerPainter(
+            zoomLevel: zoomLevel,
+            scrollOffset: scrollOffset,
+            pixelsPerSecond: pixelsPerSecond,
+          ),
         ),
       ),
     );
