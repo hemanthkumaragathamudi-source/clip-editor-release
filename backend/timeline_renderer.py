@@ -379,14 +379,25 @@ def build_ffmpeg_command(
 
     # 2. Video Clips
     video_tracks = [t for t in project.tracks if t.type == "video" and not t.isHidden]
+    # Stacking order: upper video tracks (index 0) appear in foreground (highest z-index),
+    # lower video tracks appear in background (lowest z-index, overlaid onto canvas first).
+    num_video_tracks = len(video_tracks)
+    track_z_order_map = {
+        track.id: (num_video_tracks - 1 - idx)
+        for idx, track in enumerate(video_tracks)
+    }
+
     video_clips_to_render: List[tuple[TimelineTrackModel, TimelineClipModel]] = []
     for track in video_tracks:
         for clip in track.clips:
             if clip.mediaAssetId in asset_map:
                 video_clips_to_render.append((track, clip))
 
-    # Sort video clips by timeline start time
-    video_clips_to_render.sort(key=lambda x: x[1].timelineStartTime)
+    # Sort video clips primarily by Z-order (background tracks first, foreground tracks on top),
+    # and secondary by timeline start time within each layer.
+    video_clips_to_render.sort(
+        key=lambda x: (track_z_order_map.get(x[0].id, 0), x[1].timelineStartTime)
+    )
 
     video_clip_idx = 0
     for track, clip in video_clips_to_render:
@@ -405,7 +416,7 @@ def build_ffmpeg_command(
         effective_dur = clip.sourceDuration / speed
         clip_end = clip.timelineStartTime + effective_dur
 
-        # Video filter processing: speed, scale to fit canvas with black padding, yuva420p format
+        # Video filter processing: speed, base fit, scale modifier, rotation, fade, opacity
         v_filters = []
         if clip.playbackSpeed != 1.0:
             speed_mult = 1.0 / clip.playbackSpeed
@@ -413,21 +424,52 @@ def build_ffmpeg_command(
         else:
             v_filters.append(f"setpts=PTS-STARTPTS+{clip_start:.3f}/TB")
 
-        # Scale maintaining aspect ratio and letterbox/pillarbox to canvas dimensions
-        v_filters.append(f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1")
+        # 1. Scale maintaining aspect ratio to fit canvas dimensions
+        v_filters.append(f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,setsar=1")
 
+        # 2. Scale modifier (uniform scale around center, enforcing even dimensions for yuv420p)
+        if abs(clip.scale - 1.0) > 0.001 and clip.scale > 0:
+            v_filters.append(f"scale=w='trunc(iw*{clip.scale:.4f}/2)*2':h='trunc(ih*{clip.scale:.4f}/2)*2'")
+
+        # Ensure alpha channel is present for rotation and opacity blending
+        v_filters.append("format=yuva420p")
+
+        # 3. Rotation (around center, clockwise in radians with expanded transparent bounding box)
+        if abs(clip.rotation) > 0.01:
+            angle_rad = clip.rotation * math.pi / 180.0
+            v_filters.append(
+                f"rotate=a={angle_rad:.6f}:ow='rotw({angle_rad:.6f})':oh='roth({angle_rad:.6f})':c=none"
+            )
+
+        # 4. Fade in & out on alpha channel
+        if clip.fadeInSeconds > 0:
+            fade_in_d = min(clip.fadeInSeconds, effective_dur)
+            v_filters.append(f"fade=t=in:st={clip_start:.3f}:d={fade_in_d:.3f}:alpha=1")
+        if clip.fadeOutSeconds > 0:
+            fade_out_d = min(clip.fadeOutSeconds, effective_dur)
+            fade_out_st = max(clip_start, clip_end - fade_out_d)
+            v_filters.append(f"fade=t=out:st={fade_out_st:.3f}:d={fade_out_d:.3f}:alpha=1")
+
+        # 5. Base Opacity
         if clip.opacity < 1.0:
-            v_filters.append(f"format=yuva420p,colorchannelmixer=aa={clip.opacity:.3f}")
-        else:
-            v_filters.append("format=yuva420p")
+            clamped_opacity = max(0.0, min(1.0, clip.opacity))
+            v_filters.append(f"colorchannelmixer=aa={clamped_opacity:.3f}")
 
         v_prep_label = f"v_prep_{video_clip_idx}"
         filter_chains.append(f"[{v_in}]{','.join(v_filters)}[{v_prep_label}]")
 
+        # 6. Overlay onto canvas with position translation and timeline enable window
+        x_offset = clip.posX * (target_w / 2.0)
+        y_offset = clip.posY * (target_h / 2.0)
+        if abs(x_offset) < 0.01 and abs(y_offset) < 0.01:
+            overlay_xy = "x=(W-w)/2:y=(H-h)/2"
+        else:
+            overlay_xy = f"x='(W-w)/2+({x_offset:.2f})':y='(H-h)/2+({y_offset:.2f})'"
+
         # Overlay onto canvas with timeline enable window
         next_v_label = f"canvas_v_{video_clip_idx}"
         filter_chains.append(
-            f"[{current_video_label}][{v_prep_label}]overlay=x=0:y=0:enable='between(t,{clip_start:.3f},{clip_end:.3f})':eof_action=pass[{next_v_label}]"
+            f"[{current_video_label}][{v_prep_label}]overlay={overlay_xy}:enable='between(t,{clip_start:.3f},{clip_end:.3f})':eof_action=pass[{next_v_label}]"
         )
         current_video_label = next_v_label
         video_clip_idx += 1

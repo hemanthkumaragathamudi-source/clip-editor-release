@@ -50,11 +50,12 @@ class EditorProject {
 
 class MediaAsset {
   final String id;
-  final String path;
+  String path;
   final String type; // e.g., 'video', 'audio', 'image'
   final double durationSeconds;
   bool isMissing;
   List<double>? waveformPeaks;
+  final DateTime dateAdded;
 
   MediaAsset({
     required this.id,
@@ -63,7 +64,28 @@ class MediaAsset {
     this.durationSeconds = 0.0,
     this.isMissing = false,
     this.waveformPeaks,
-  });
+    DateTime? dateAdded,
+  }) : dateAdded = dateAdded ?? DateTime.now();
+
+  MediaAsset copyWith({
+    String? id,
+    String? path,
+    String? type,
+    double? durationSeconds,
+    bool? isMissing,
+    List<double>? waveformPeaks,
+    DateTime? dateAdded,
+  }) {
+    return MediaAsset(
+      id: id ?? this.id,
+      path: path ?? this.path,
+      type: type ?? this.type,
+      durationSeconds: durationSeconds ?? this.durationSeconds,
+      isMissing: isMissing ?? this.isMissing,
+      waveformPeaks: waveformPeaks ?? this.waveformPeaks,
+      dateAdded: dateAdded ?? this.dateAdded,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -71,6 +93,7 @@ class MediaAsset {
     'type': type,
     'durationSeconds': durationSeconds,
     if (waveformPeaks != null) 'waveformPeaks': waveformPeaks,
+    'dateAdded': dateAdded.toIso8601String(),
   };
 
   factory MediaAsset.fromJson(Map<String, dynamic> json) {
@@ -82,6 +105,9 @@ class MediaAsset {
       waveformPeaks: (json['waveformPeaks'] as List<dynamic>?)
           ?.map((e) => (e as num).toDouble())
           .toList(),
+      dateAdded: json['dateAdded'] != null
+          ? DateTime.tryParse(json['dateAdded'] as String)
+          : null,
     );
   }
 }
@@ -178,6 +204,18 @@ class TimelineClip {
     this.textConfig,
     this.effectConfig,
   });
+
+  /// The effective duration of this clip on the timeline, taking into account [playbackSpeed].
+  ///
+  /// Mathematical definition: `timelineDuration = sourceDuration / playbackSpeed`.
+  /// When [playbackSpeed] <= 0, falls back safely to [sourceDuration].
+  double get timelineDuration {
+    final speed = playbackSpeed > 0 ? playbackSpeed : 1.0;
+    return sourceDuration / speed;
+  }
+
+  /// The end timestamp of this clip on the timeline.
+  double get timelineEndTime => timelineStartTime + timelineDuration;
 
   TimelineClip copyWith({
     String? id,

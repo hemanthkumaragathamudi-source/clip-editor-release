@@ -126,7 +126,8 @@ void main() {
         expect(find.text('Timing & Bounds'), findsOneWidget);
         expect(find.text('Start Time'), findsOneWidget);
         expect(find.text('End Time'), findsOneWidget);
-        expect(find.text('Duration'), findsOneWidget);
+        expect(find.text('Timeline Duration'), findsOneWidget);
+        expect(find.text('Source Duration'), findsOneWidget);
         expect(find.text('Source In'), findsOneWidget);
         expect(find.text('Source Out'), findsOneWidget);
 

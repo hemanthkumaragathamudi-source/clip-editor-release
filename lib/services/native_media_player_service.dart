@@ -4,16 +4,21 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'media_player_service.dart';
 
 class NativeMediaPlayerService implements MediaPlayerService {
+  final bool enableVideo;
   late final Player player;
-  late final VideoController controller;
+  VideoController? controller;
   bool _initialized = false;
+
+  NativeMediaPlayerService({this.enableVideo = true});
 
   @override
   void initialize() {
     if (_initialized) return;
     MediaKit.ensureInitialized();
     player = Player();
-    controller = VideoController(player);
+    if (enableVideo) {
+      controller = VideoController(player);
+    }
     _initialized = true;
   }
 
@@ -28,11 +33,18 @@ class NativeMediaPlayerService implements MediaPlayerService {
   @override
   void open(String path) {
     player.open(Media(path));
+    if (_initialized) {
+      player.setVolume(_volume * 100.0);
+      player.setRate(_playbackRate);
+    }
   }
 
   @override
   Widget buildVideoWidget() {
-    return Video(controller: controller);
+    if (controller != null) {
+      return Video(controller: controller!);
+    }
+    return const SizedBox.shrink();
   }
 
   @override
@@ -61,6 +73,21 @@ class NativeMediaPlayerService implements MediaPlayerService {
       player.setVolume(_volume * 100.0);
     }
   }
+
+  double _playbackRate = 1.0;
+  @override
+  double get playbackRate => _playbackRate;
+
+  @override
+  void setPlaybackRate(double rate) {
+    _playbackRate = rate > 0 ? rate : 1.0;
+    if (_initialized) {
+      player.setRate(_playbackRate);
+    }
+  }
+
+  @override
+  Duration get position => _initialized ? player.state.position : Duration.zero;
 
   @override
   Stream<Duration> get positionStream => player.stream.position;

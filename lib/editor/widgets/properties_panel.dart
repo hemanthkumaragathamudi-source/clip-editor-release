@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../controllers/timeline_controller.dart';
 import '../models/project_models.dart';
+import '../theme/editor_theme.dart';
 
 class PropertiesPanel extends StatefulWidget {
   final TimelineController controller;
@@ -58,7 +59,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         _syncControllers(selectedClip, project);
 
         return Material(
-          color: Colors.grey[200],
+          color: EditorTheme.panelSurface,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -67,21 +68,53 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
                   horizontal: 12,
                   vertical: 8,
                 ),
-                color: Colors.grey[300],
+                color: EditorTheme.secondarySurface,
                 child: Row(
                   children: [
-                    const Icon(Icons.tune, size: 18),
+                    const Icon(Icons.tune, size: 18, color: EditorTheme.accent),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        selectedClip == null
-                            ? 'Project Settings'
-                            : 'Properties: ${selectedTrack?.type.toUpperCase() ?? "CLIP"}',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13,
-                        ),
-                        overflow: TextOverflow.ellipsis,
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              selectedClip == null
+                                  ? 'Project Settings'
+                                  : 'Properties: ${selectedTrack?.type.toUpperCase() ?? "CLIP"}',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                                color: EditorTheme.textPrimary,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (widget.controller.selectedClipCount > 1) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: EditorTheme.accent.withAlpha(50),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: EditorTheme.accent.withAlpha(120),
+                                  width: 1,
+                                ),
+                              ),
+                              child: Text(
+                                '${widget.controller.selectedClipCount} clips selected',
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                  color: EditorTheme.accent,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ],
@@ -110,7 +143,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
     double totalDuration = 0.0;
     for (final track in project.tracks) {
       for (final clip in track.clips) {
-        final end = clip.timelineStartTime + clip.sourceDuration;
+        final end = clip.timelineEndTime;
         if (end > totalDuration) totalDuration = end;
       }
     }
@@ -212,16 +245,18 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
 
   List<Widget> _buildVideoClipFields(TimelineClip clip, TimelineTrack track) {
     final startTime = clip.timelineStartTime;
-    final duration = clip.sourceDuration;
-    final endTime = startTime + duration;
+    final timelineDuration = clip.timelineDuration;
+    final endTime = clip.timelineEndTime;
     final sourceIn = clip.sourceStartTime;
-    final sourceOut = sourceIn + duration;
+    final sourceDuration = clip.sourceDuration;
+    final sourceOut = sourceIn + sourceDuration;
 
     return [
       _buildSectionHeader('Timing & Bounds'),
       _buildPropertyRow('Start Time', '${startTime.toStringAsFixed(2)}s'),
       _buildPropertyRow('End Time', '${endTime.toStringAsFixed(2)}s'),
-      _buildPropertyRow('Duration', '${duration.toStringAsFixed(2)}s'),
+      _buildPropertyRow('Timeline Duration', '${timelineDuration.toStringAsFixed(2)}s'),
+      _buildPropertyRow('Source Duration', '${sourceDuration.toStringAsFixed(2)}s'),
       _buildPropertyRow('Source In', '${sourceIn.toStringAsFixed(2)}s'),
       _buildPropertyRow('Source Out', '${sourceOut.toStringAsFixed(2)}s'),
       const SizedBox(height: 12),
@@ -298,7 +333,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
       ),
       _buildPropertyRow(
         'Duration',
-        '${clip.sourceDuration.toStringAsFixed(2)}s',
+        '${clip.timelineDuration.toStringAsFixed(2)}s',
       ),
       _buildPropertyRow(
         'Source In',
@@ -352,8 +387,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
     final captionConfig =
         clip.captionConfig ?? CaptionSegment(text: '', startOffset: 0.0, duration: clip.sourceDuration);
     final startTime = clip.timelineStartTime;
-    final duration = clip.sourceDuration;
-    final endTime = startTime + duration;
+    final duration = clip.timelineDuration;
+    final endTime = clip.timelineEndTime;
 
     return [
       _buildSectionHeader('Caption Content'),
@@ -543,7 +578,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
       ),
       _buildPropertyRow(
         'Duration',
-        '${clip.sourceDuration.toStringAsFixed(2)}s',
+        '${clip.timelineDuration.toStringAsFixed(2)}s',
       ),
       _buildPropertyRow(
         'Source Start',
@@ -563,10 +598,10 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
             style: const TextStyle(
               fontWeight: FontWeight.bold,
               fontSize: 12,
-              color: Colors.black87,
+              color: EditorTheme.textPrimary,
             ),
           ),
-          const Divider(height: 4),
+          const Divider(height: 4, color: EditorTheme.border),
         ],
       ),
     );
@@ -582,7 +617,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
             flex: 2,
             child: Text(
               label,
-              style: const TextStyle(fontSize: 11, color: Colors.black54),
+              style: const TextStyle(fontSize: 11, color: EditorTheme.textSecondary),
               overflow: TextOverflow.ellipsis,
             ),
           ),
@@ -592,7 +627,11 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
             child: Text(
               value,
               textAlign: TextAlign.end,
-              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: EditorTheme.textPrimary,
+              ),
               overflow: TextOverflow.ellipsis,
             ),
           ),
@@ -620,13 +659,14 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
             children: [
               Text(
                 label,
-                style: const TextStyle(fontSize: 11, color: Colors.black54),
+                style: const TextStyle(fontSize: 11, color: EditorTheme.textSecondary),
               ),
               Text(
                 clampedVal.toStringAsFixed(2),
                 style: const TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
+                  color: EditorTheme.textPrimary,
                 ),
               ),
             ],

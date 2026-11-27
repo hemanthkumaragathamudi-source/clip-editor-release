@@ -1,21 +1,27 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
 import '../../services/backend_service.dart';
 import '../../services/media_player_service.dart';
+import '../../services/player_pool_manager.dart';
 import '../../services/transcription_repository.dart';
 import '../controllers/timeline_controller.dart';
 import '../controllers/timeline_playback_controller.dart';
 import '../models/project_models.dart';
 import '../models/timeline_command.dart';
 import '../services/audio_waveform_service.dart';
+import '../services/media_probe_service.dart';
 import '../services/project_storage_service.dart';
 import '../services/srt_parser.dart';
+import '../theme/editor_theme.dart';
 import '../widgets/interactive_timeline.dart';
+import '../widgets/media_library_panel.dart';
 import '../widgets/properties_panel.dart';
 import '../widgets/timeline_export_dialog.dart';
 
@@ -23,12 +29,14 @@ class VideoEditorScreen extends StatefulWidget {
   final MediaPlayerService mediaPlayerService;
   final ProjectStorageService? projectStorageService;
   final BackendService? backendService;
+  final EditorProject? initialProject;
 
   const VideoEditorScreen({
     super.key,
     required this.mediaPlayerService,
     this.projectStorageService,
     this.backendService,
+    this.initialProject,
   });
 
   @override
@@ -37,11 +45,14 @@ class VideoEditorScreen extends StatefulWidget {
 
 class _VideoEditorScreenState extends State<VideoEditorScreen> {
   String? _projectFolderPath;
+  String? _selectedAssetId;
 
   late final TimelineController _timelineController;
   late final TimelinePlaybackController _playbackController;
   late final ProjectStorageService _projectStorageService;
   late final BackendService _backendService;
+  final PrimaryPlayerDisposalCoordinator _primaryDisposalCoordinator =
+      PrimaryPlayerDisposalCoordinator();
 
   EditorProject? get _currentProject => _timelineController.project;
 
@@ -51,16 +62,24 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   TimelineController get timelineController => _timelineController;
   @visibleForTesting
   BackendService get backendService => _backendService;
+  @visibleForTesting
+  PrimaryPlayerDisposalCoordinator get primaryDisposalCoordinator =>
+      _primaryDisposalCoordinator;
 
   @override
   void initState() {
     super.initState();
+    _primaryDisposalCoordinator.attach();
     _timelineController = TimelineController();
     _projectStorageService =
         widget.projectStorageService ?? ProjectStorageService();
     _backendService = widget.backendService ?? BackendService();
 
-    _createNewProject();
+    if (widget.initialProject != null) {
+      _timelineController.setProject(widget.initialProject!);
+    } else {
+      _createNewProject();
+    }
 
     _playbackController = TimelinePlaybackController(
       timelineController: _timelineController,
@@ -96,6 +115,10 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   void dispose() {
     _playbackController.removeListener(_onPlaybackStateChanged);
     _timelineController.removeListener(_onTimelineStateChanged);
+    _primaryDisposalCoordinator.coordinatePrimaryDisposal(
+      slot0Handle: _playbackController.slot0Handle,
+      primaryPlayer: widget.mediaPlayerService,
+    );
     _playbackController.dispose();
     _timelineController.dispose();
     if (widget.backendService == null) {
@@ -120,6 +143,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
 
     setState(() {
       _projectFolderPath = null;
+      _selectedAssetId = null;
       _timelineController.setProject(project);
     });
   }
@@ -129,64 +153,66 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   }
 
   Future<void> _importMedia() async {
-    final file = await FilePicker.pickFile(
+    final files = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: [
-        'mp4',
-        'mkv',
-        'avi',
-        'mov',
-        'webm',
-        'mp3',
-        'wav',
-        'aac',
-        'm4a',
-        'flac',
-        'ogg',
-        'png',
-        'jpg',
-        'jpeg',
-        'webp',
-        'bmp',
+        ...MediaProbeService.videoExtensions,
+        ...MediaProbeService.audioExtensions,
+        ...MediaProbeService.imageExtensions,
       ],
     );
 
-    if (file != null && file.path != null) {
-      final path = file.path!;
+    if (files.isNotEmpty) {
+      final paths = files.map((f) => f.path).whereType<String>().toList();
+      if (paths.isNotEmpty) {
+        await _importFiles(paths);
+      }
+    }
+  }
 
-      final ext = p.extension(path).toLowerCase().replaceAll('.', '');
-      String type = 'video';
-      if (['mp3', 'wav', 'aac', 'm4a', 'flac', 'ogg'].contains(ext)) {
-        type = 'audio';
-      } else if (['png', 'jpg', 'jpeg', 'webp', 'bmp'].contains(ext)) {
-        type = 'image';
+  Future<void> _importFiles(List<String> paths) async {
+    if (_currentProject == null || paths.isEmpty) return;
+
+    int importedCount = 0;
+    int duplicateCount = 0;
+    int unsupportedCount = 0;
+
+    for (final rawPath in paths) {
+      if (rawPath.trim().isEmpty) continue;
+      final file = File(rawPath);
+      final normalizedPath = p.normalize(file.path);
+
+      final type = MediaProbeService.detectMediaType(normalizedPath);
+      if (type == null) {
+        unsupportedCount++;
+        continue;
       }
 
-      double actualDuration = 5.0; // Default for images
-      if (type != 'image') {
-        actualDuration = 10.0; // Fallback
-        widget.mediaPlayerService.open(path);
-        try {
-          final duration = await widget.mediaPlayerService.durationStream
-              .firstWhere((d) => d > Duration.zero)
-              .timeout(const Duration(seconds: 3));
-          actualDuration = duration.inMilliseconds / 1000.0;
-        } catch (e) {
-          debugPrint('Failed to get actual duration, using fallback. Error: $e');
-        }
+      final isDuplicate = _currentProject!.mediaAssets.any(
+        (existing) => p.canonicalize(existing.path) == p.canonicalize(normalizedPath),
+      );
+
+      if (isDuplicate) {
+        duplicateCount++;
+        continue;
       }
+
+      // ISOLATED PROBING: Never touches widget.mediaPlayerService!
+      final actualDuration = await MediaProbeService().probeDuration(normalizedPath);
 
       final mediaId = const Uuid().v4();
       final newAsset = MediaAsset(
         id: mediaId,
-        path: path,
+        path: normalizedPath,
         type: type,
         durationSeconds: actualDuration,
+        isMissing: !file.existsSync(),
+        dateAdded: DateTime.now(),
       );
 
-      // Asynchronously generate waveform peaks for audio/video assets
+      // Asynchronously extract waveform peaks without blocking
       if (type == 'audio' || type == 'video') {
-        AudioWaveformService().extractPeaks(path, assetId: mediaId).then((peaks) {
+        AudioWaveformService().extractPeaks(normalizedPath, assetId: mediaId).then((peaks) {
           if (mounted && peaks.isNotEmpty) {
             setState(() {
               newAsset.waveformPeaks = peaks;
@@ -196,15 +222,16 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
       }
 
       setState(() {
-        _currentProject?.mediaAssets.add(newAsset);
+        _currentProject!.mediaAssets.add(newAsset);
+        importedCount++;
 
-        // Auto-add to appropriate track if it has no clips yet
+        // Auto-add to appropriate track ONLY if it's the very first clip on that track and timeline is empty
         final targetTrackType = type == 'audio' ? 'audio' : 'video';
-        final track = _currentProject?.tracks.firstWhere(
+        final track = _currentProject!.tracks.firstWhere(
           (t) => t.type == targetTrackType,
           orElse: () => _currentProject!.tracks.first,
         );
-        if (track != null && track.clips.isEmpty) {
+        if (track.clips.isEmpty && _currentProject!.mediaAssets.length == 1) {
           final clip = TimelineClip(
             id: const Uuid().v4(),
             mediaAssetId: mediaId,
@@ -216,6 +243,37 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
           );
         }
       });
+    }
+
+    if (mounted) {
+      if (duplicateCount > 0 && importedCount == 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              duplicateCount == 1
+                  ? 'Asset already exists in Media Library.'
+                  : '$duplicateCount assets already exist in Media Library.',
+            ),
+            backgroundColor: EditorTheme.warning,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      } else if (unsupportedCount > 0 && importedCount == 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Unsupported file format(s) rejected.'),
+            backgroundColor: EditorTheme.danger,
+            duration: Duration(seconds: 2),
+          ),
+        );
+      } else if (importedCount > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Imported $importedCount media asset(s).'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
     }
   }
 
@@ -417,6 +475,81 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     }
   }
 
+  Future<bool> _loadProjectFromPath(String path) async {
+    try {
+      final project = await _projectStorageService.loadProject(path);
+      if (project == null) {
+        throw const FormatException('Project could not be loaded.');
+      }
+
+      final isDir = await FileSystemEntity.isDirectory(path);
+      final projectDir = isDir ? path : p.dirname(path);
+
+      if (!mounted) return false;
+
+      setState(() {
+        _projectFolderPath = projectDir;
+        _selectedAssetId = null;
+        _playbackController.resetProjectState();
+        _timelineController.setProject(project);
+      });
+
+      // Check for missing media files
+      final missingAssets =
+          project.mediaAssets.where((a) => a.isMissing).toList();
+      if (mounted) {
+        if (missingAssets.isNotEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Warning: ${missingAssets.length} media asset(s) not found in original locations.',
+              ),
+              backgroundColor: Colors.orange,
+              duration: const Duration(seconds: 5),
+            ),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Loaded project: ${project.name}')),
+          );
+        }
+      }
+      return true;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error loading project: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+      return false;
+    }
+  }
+
+  Future<void> _handleLoadProject() async {
+    try {
+      final file = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: ['json', 'clipproj'],
+        dialogTitle: 'Open Project File',
+      );
+      if (file != null && file.path != null) {
+        await _loadProjectFromPath(file.path!);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error selecting project: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _handleSaveProject() async {
     if (_currentProject == null) return;
     if (_projectFolderPath == null) {
@@ -449,7 +582,10 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   Future<void> _handleSaveProjectAs() async {
     if (_currentProject == null) return;
     try {
-      final selectedDir = await FilePicker.getDirectoryPath();
+      final selectedDir = await FilePicker.getDirectoryPath(
+        dialogTitle: 'Select Project Directory',
+      );
+
       if (selectedDir != null) {
         _projectFolderPath = selectedDir;
         await _projectStorageService.saveProject(_currentProject!, selectedDir);
@@ -472,48 +608,48 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     }
   }
 
-  Future<void> _handleLoadProject() async {
-    try {
-      final selectedDir = await FilePicker.getDirectoryPath();
-      if (selectedDir != null) {
-        final project = await _projectStorageService.loadProject(selectedDir);
-        if (project != null) {
-          setState(() {
-            _projectFolderPath = selectedDir;
-            _timelineController.setProject(project);
-          });
+  Future<void> _handleDroppedOrImportedFiles(List<String> paths) async {
+    if (paths.isEmpty) return;
 
-          // Check for missing media files
-          final missingAssets =
-              project.mediaAssets.where((a) => a.isMissing).toList();
-          if (mounted) {
-            if (missingAssets.isNotEmpty) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    'Warning: ${missingAssets.length} media asset(s) not found in original locations.',
-                  ),
-                  backgroundColor: Colors.orange,
-                  duration: const Duration(seconds: 5),
-                ),
-              );
-            } else {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Loaded project: ${project.name}')),
-              );
-            }
-          }
+    final projectFiles = <String>[];
+    final mediaFiles = <String>[];
+
+    for (final rawPath in paths) {
+      if (rawPath.trim().isEmpty) continue;
+      final ext = p.extension(rawPath).toLowerCase();
+      if (ext == '.json' || ext == '.clipproj') {
+        projectFiles.add(rawPath);
+      } else {
+        mediaFiles.add(rawPath);
+      }
+    }
+
+    // 1. Process project files if any
+    if (projectFiles.isNotEmpty) {
+      if (projectFiles.length > 1) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Multiple project files dropped. Please open projects one at a time.',
+              ),
+              backgroundColor: Colors.orange,
+            ),
+          );
+        }
+      } else {
+        final projectPath = projectFiles.first;
+        final loaded = await _loadProjectFromPath(projectPath);
+        if (!loaded) {
+          // If project loading failed, do not proceed with media files into invalid state
+          return;
         }
       }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error loading project: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
+    }
+
+    // 2. Process media files if any
+    if (mediaFiles.isNotEmpty) {
+      await _importFiles(mediaFiles);
     }
   }
 
@@ -549,6 +685,10 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   Widget build(BuildContext context) {
     return CallbackShortcuts(
       bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyO, control: true): () =>
+            _handleLoadProject(),
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
+            _handleSaveProject(),
         const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
             _timelineController.undo(),
         const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
@@ -557,6 +697,16 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
             _timelineController.splitSelectedClipAtPlayhead(),
         const SingleActivator(LogicalKeyboardKey.keyD, control: true): () =>
             _timelineController.duplicateSelectedClip(),
+        const SingleActivator(LogicalKeyboardKey.keyA, control: true): () {
+          if (!_isTextInputFocused()) {
+            _timelineController.selectAllClips();
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (!_isTextInputFocused()) {
+            _timelineController.clearSelection();
+          }
+        },
         const SingleActivator(LogicalKeyboardKey.home): () =>
             _playbackController.seek(0.0),
         const SingleActivator(LogicalKeyboardKey.end): () =>
@@ -580,12 +730,14 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
         },
         const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
           if (!_isTextInputFocused()) {
-            _timelineController.stepFrame(-1);
+            final fps = (_currentProject?.exportSettings?.fps ?? 30).toDouble();
+            _timelineController.stepFrame(-1, fps: fps);
           }
         },
         const SingleActivator(LogicalKeyboardKey.arrowRight): () {
           if (!_isTextInputFocused()) {
-            _timelineController.stepFrame(1);
+            final fps = (_currentProject?.exportSettings?.fps ?? 30).toDouble();
+            _timelineController.stepFrame(1, fps: fps);
           }
         },
         const SingleActivator(LogicalKeyboardKey.keyJ): () {
@@ -611,365 +763,417 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
       },
       child: Focus(
         autofocus: true,
-        child: Scaffold(
-          appBar: AppBar(
-            title: Text(_currentProject?.name ?? 'Video Editor'),
-            actions: [
-              IconButton(
-                icon: const Icon(Icons.folder_open),
-                tooltip: 'Load Project',
-                onPressed: _handleLoadProject,
-              ),
-              IconButton(
-                icon: const Icon(Icons.save),
-                tooltip: 'Save Project (Ctrl+S)',
-                onPressed: _handleSaveProject,
-              ),
-              IconButton(
-                icon: const Icon(Icons.save_as),
-                tooltip: 'Save Project As...',
-                onPressed: _handleSaveProjectAs,
-              ),
-              const SizedBox(width: 8),
-              Padding(
-                padding: const EdgeInsets.only(right: 12.0),
-                child: ElevatedButton.icon(
-                  key: const ValueKey('export_video_button'),
-                  onPressed: _handleExportTimeline,
-                  icon: const Icon(Icons.file_download, size: 18),
-                  label: const Text('Export Video'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.primary,
-                    foregroundColor: Theme.of(context).colorScheme.onPrimary,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 8,
+        child: Theme(
+          data: EditorTheme.darkTheme,
+          child: Scaffold(
+            backgroundColor: EditorTheme.background,
+            appBar: AppBar(
+              backgroundColor: EditorTheme.panelSurface,
+              foregroundColor: EditorTheme.textPrimary,
+              elevation: 0,
+              title: Text(_currentProject?.name ?? 'Video Editor'),
+              actions: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8.0),
+                  child: ElevatedButton.icon(
+                    onPressed: _importMedia,
+                    icon: const Icon(Icons.video_call, size: 18),
+                    label: const Text('Import Media'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: EditorTheme.secondarySurface,
+                      foregroundColor: EditorTheme.textPrimary,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          body: Column(
-            children: [
-              // Project toolbar area
-              Padding(
-                padding: const EdgeInsets.all(8.0),
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      ElevatedButton.icon(
-                        onPressed: _importMedia,
-                        icon: const Icon(Icons.video_call),
-                        label: const Text('Import Media'),
+                const SizedBox(width: 8),
+                IconButton(
+                  icon: const Icon(Icons.folder_open),
+                  tooltip: 'Load Project',
+                  onPressed: _handleLoadProject,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.save),
+                  tooltip: 'Save Project (Ctrl+S)',
+                  onPressed: _handleSaveProject,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.save_as),
+                  tooltip: 'Save Project As...',
+                  onPressed: _handleSaveProjectAs,
+                ),
+                const SizedBox(width: 8),
+                Padding(
+                  padding: const EdgeInsets.only(right: 12.0),
+                  child: ElevatedButton.icon(
+                    key: const ValueKey('export_video_button'),
+                    onPressed: _handleExportTimeline,
+                    icon: const Icon(Icons.file_download, size: 18),
+                    label: const Text('Export Video'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: EditorTheme.accent,
+                      foregroundColor: const Color(0xFF121417),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
                       ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        onPressed: _handleAddTextOverlay,
-                        icon: const Icon(Icons.title, size: 18),
-                        label: const Text('Add Text'),
-                      ),
-                      const SizedBox(width: 8),
-                      PopupMenuButton<String>(
-                        tooltip: 'Captions & Subtitles',
-                        onSelected: _handleCaptionAction,
-                        itemBuilder: (context) => [
-                          const PopupMenuItem(
-                            value: 'import_srt',
-                            child: Row(
-                              children: [
-                                Icon(Icons.subtitles, size: 18),
-                                SizedBox(width: 8),
-                                Expanded(child: Text('Import SRT File...')),
-                              ],
-                            ),
-                          ),
-                          const PopupMenuItem(
-                            value: 'import_ai',
-                            child: Row(
-                              children: [
-                                Icon(Icons.auto_awesome, size: 18),
-                                SizedBox(width: 8),
-                                Expanded(child: Text('Import from AI Clip Studio')),
-                              ],
-                            ),
-                          ),
-                          const PopupMenuItem(
-                            value: 'import_whisper',
-                            child: Row(
-                              children: [
-                                Icon(Icons.description, size: 18),
-                                SizedBox(width: 8),
-                                Expanded(child: Text('Import Whisper JSON...')),
-                              ],
-                            ),
-                          ),
-                        ],
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            border: Border.all(color: Colors.grey.shade400),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.subtitles, size: 18),
-                              SizedBox(width: 6),
-                              Text('Captions', style: TextStyle(fontSize: 13)),
-                              Icon(Icons.arrow_drop_down, size: 18),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        key: const ValueKey('toolbar_export_button'),
-                        onPressed: _handleExportTimeline,
-                        icon: const Icon(Icons.file_download, size: 18),
-                        label: const Text('Export'),
-                      ),
-                      const SizedBox(width: 16),
-                      IconButton(
-                        icon: const Icon(Icons.undo),
-                        tooltip: 'Undo (Ctrl+Z)',
-                        onPressed: () => _timelineController.undo(),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.redo),
-                        tooltip: 'Redo (Ctrl+Y)',
-                        onPressed: () => _timelineController.redo(),
-                      ),
-                      const VerticalDivider(),
-                      IconButton(
-                        icon: const Icon(Icons.call_split),
-                        tooltip: 'Split at Playhead (Ctrl+B)',
-                        onPressed: () =>
-                            _timelineController.splitSelectedClipAtPlayhead(),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.copy),
-                        tooltip: 'Duplicate (Ctrl+D)',
-                        onPressed: () =>
-                            _timelineController.duplicateSelectedClip(),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.delete),
-                        tooltip: 'Delete (Del)',
-                        onPressed: () =>
-                            _timelineController.deleteSelectedClip(),
-                      ),
-                      const VerticalDivider(),
-                      IconButton(
-                        icon: const Icon(Icons.zoom_out),
-                        tooltip: 'Zoom Out',
-                        onPressed: () => _timelineController.setZoomLevel(
-                          _timelineController.zoomLevel * 0.8,
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.zoom_in),
-                        tooltip: 'Zoom In',
-                        onPressed: () => _timelineController.setZoomLevel(
-                          _timelineController.zoomLevel * 1.2,
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.fit_screen),
-                        tooltip: 'Fit Timeline',
-                        onPressed: () {
-                          final width = MediaQuery.of(context).size.width;
-                          _timelineController.fitTimeline(width);
-                        },
-                      ),
-                      const SizedBox(width: 16),
-                      IconButton(
-                        icon: Icon(
-                          _playbackController.isPlaying
-                              ? Icons.pause
-                              : Icons.play_arrow,
-                        ),
-                        tooltip: 'Play/Pause (Space)',
-                        onPressed: _togglePlayback,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${_timelineController.playheadPosition.toStringAsFixed(2)}s / ${_playbackController.getTotalTimelineDuration().toStringAsFixed(2)}s',
-                        style: const TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
-              ),
-
+              ],
+            ),
+          body: Column(
+            children: [
               // Central area: Media Library, Video Preview, Properties
               Expanded(
                 flex: 2,
                 child: Row(
                   children: [
-                    // Media Library panel
+                    // Media Library panel (has its own DropTarget)
                     SizedBox(
-                      width: 220,
-                      child: _buildMediaLibraryPanel(),
+                      width: 320,
+                      child: MediaLibraryPanel(
+                        project: _currentProject,
+                        selectedAssetId: _selectedAssetId,
+                        onSelectAsset: (id) =>
+                            setState(() => _selectedAssetId = id),
+                        onImportMedia: _importMedia,
+                        onImportFiles: _handleDroppedOrImportedFiles,
+                        onAddAssetToTimeline: _addAssetToTimeline,
+                        onAddText: _handleAddTextOverlay,
+                        onCaptionAction: _handleCaptionAction,
+                      ),
                     ),
-                    const VerticalDivider(width: 1),
+                    const VerticalDivider(width: 1, color: EditorTheme.border),
 
-                    // Central video preview
+                    // Central video preview with transport bar wrapped in DropTarget
                     Expanded(
                       flex: 3,
-                      child: _buildVideoPreview(),
+                      child: DropTarget(
+                        onDragDone: (details) async {
+                          final paths = details.files.map((f) => f.path).toList();
+                          if (paths.isNotEmpty) {
+                            await _handleDroppedOrImportedFiles(paths);
+                          }
+                        },
+                        child: Column(
+                          children: [
+                            Expanded(child: _buildVideoPreview()),
+                            _buildPreviewTransportBar(),
+                          ],
+                        ),
+                      ),
                     ),
-                    const VerticalDivider(width: 1),
+                    const VerticalDivider(width: 1, color: EditorTheme.border),
 
                     // Properties panel
                     SizedBox(
-                      width: 240,
+                      width: 260,
                       child: PropertiesPanel(controller: _timelineController),
                     ),
                   ],
                 ),
               ),
 
-              // Timeline area
+              // Timeline editing toolbar directly above timeline tracks
+              _buildTimelineToolbar(),
+
+              // Timeline area wrapped in DropTarget
               Expanded(
                 flex: 1,
-                child: InteractiveTimeline(controller: _timelineController),
+                child: DropTarget(
+                  onDragDone: (details) async {
+                    final paths = details.files.map((f) => f.path).toList();
+                    if (paths.isNotEmpty) {
+                      await _handleDroppedOrImportedFiles(paths);
+                    }
+                  },
+                  child: InteractiveTimeline(
+                    controller: _timelineController,
+                    playbackController: _playbackController,
+                  ),
+                ),
               ),
             ],
           ),
         ),
       ),
+    ),
+  );
+}
+
+  String _formatTimecode(double seconds, int fps) {
+    if (seconds.isNaN || seconds.isInfinite || seconds < 0) {
+      seconds = 0.0;
+    }
+    final int totalSeconds = seconds.floor();
+    final int h = totalSeconds ~/ 3600;
+    final int m = (totalSeconds % 3600) ~/ 60;
+    final int s = totalSeconds % 60;
+    final int f = ((seconds - totalSeconds) * (fps > 0 ? fps : 30)).round().clamp(0, fps > 0 ? fps - 1 : 29);
+    return '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}:${f.toString().padLeft(2, '0')}';
+  }
+
+  Widget _buildPreviewTransportBar() {
+    final fps = _currentProject?.exportSettings?.fps ?? 30;
+    return Container(
+      height: 38,
+      decoration: const BoxDecoration(
+        color: EditorTheme.panelSurface,
+        border: Border(
+          top: BorderSide(color: EditorTheme.border, width: 1),
+        ),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final content = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Formatted timecode & seconds display (reflects real-time playback clock)
+              ValueListenableBuilder<double>(
+                valueListenable: _playbackController.playbackPositionListenable,
+                builder: (context, playhead, _) {
+                  final totalDuration =
+                      _playbackController.getTotalTimelineDuration();
+                  final tcPlayhead = _formatTimecode(playhead, fps);
+                  final tcTotal = _formatTimecode(totalDuration, fps);
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '$tcPlayhead / $tcTotal',
+                        style: const TextStyle(
+                          fontFamily: 'Consolas, monospace',
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: EditorTheme.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '(${playhead.toStringAsFixed(2)}s / ${totalDuration.toStringAsFixed(2)}s)',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: EditorTheme.textMuted,
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(width: 12),
+              // Step Frame -1
+              IconButton(
+                icon: const Icon(Icons.skip_previous, size: 18),
+                tooltip: 'Previous Frame (Left Arrow)',
+                onPressed: () =>
+                    _timelineController.stepFrame(-1, fps: fps.toDouble()),
+                padding: EdgeInsets.zero,
+                constraints:
+                    const BoxConstraints(minWidth: 30, minHeight: 30),
+              ),
+              // Play/Pause
+              IconButton(
+                icon: Icon(
+                  _playbackController.isPlaying ? Icons.pause : Icons.play_arrow,
+                  size: 20,
+                  color: EditorTheme.accent,
+                ),
+                tooltip: 'Play/Pause (Space)',
+                onPressed: _togglePlayback,
+                padding: EdgeInsets.zero,
+                constraints:
+                    const BoxConstraints(minWidth: 34, minHeight: 30),
+              ),
+              // Step Frame +1
+              IconButton(
+                icon: const Icon(Icons.skip_next, size: 18),
+                tooltip: 'Next Frame (Right Arrow)',
+                onPressed: () =>
+                    _timelineController.stepFrame(1, fps: fps.toDouble()),
+                padding: EdgeInsets.zero,
+                constraints:
+                    const BoxConstraints(minWidth: 30, minHeight: 30),
+              ),
+            ],
+          );
+
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minWidth: constraints.maxWidth),
+              child: content,
+            ),
+          );
+        },
+      ),
     );
   }
 
-  Widget _buildMediaLibraryPanel() {
-    final assets = _currentProject?.mediaAssets ?? [];
-
+  Widget _buildTimelineToolbar() {
     return Container(
-      color: Colors.grey[100],
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            color: Colors.grey[200],
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Media Library (${assets.length})',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 13,
-                    ),
-                    overflow: TextOverflow.ellipsis,
+      height: 42,
+      decoration: const BoxDecoration(
+        color: EditorTheme.panelSurface,
+        border: Border(
+          top: BorderSide(color: EditorTheme.border, width: 1),
+          bottom: BorderSide(color: EditorTheme.border, width: 1),
+        ),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 8.0),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            IconButton(
+              icon: const Icon(Icons.undo, size: 18),
+              tooltip: 'Undo (Ctrl+Z)',
+              onPressed: () => _timelineController.undo(),
+            ),
+            IconButton(
+              icon: const Icon(Icons.redo, size: 18),
+              tooltip: 'Redo (Ctrl+Y)',
+              onPressed: () => _timelineController.redo(),
+            ),
+            const VerticalDivider(width: 16, indent: 8, endIndent: 8),
+            IconButton(
+              icon: const Icon(Icons.call_split, size: 18),
+              tooltip: 'Split at Playhead (Ctrl+B)',
+              onPressed: () => _timelineController.splitSelectedClipAtPlayhead(),
+            ),
+            IconButton(
+              icon: const Icon(Icons.copy, size: 18),
+              tooltip: 'Duplicate (Ctrl+D)',
+              onPressed: () => _timelineController.duplicateSelectedClip(),
+            ),
+            IconButton(
+              icon: const Icon(Icons.delete, size: 18),
+              tooltip: 'Delete (Del)',
+              onPressed: () => _timelineController.deleteSelectedClip(),
+            ),
+            const VerticalDivider(width: 16, indent: 8, endIndent: 8),
+            OutlinedButton.icon(
+              onPressed: _handleAddTextOverlay,
+              icon: const Icon(Icons.title, size: 16),
+              label: const Text('Add Text', style: TextStyle(fontSize: 12)),
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                side: const BorderSide(color: EditorTheme.border),
+              ),
+            ),
+            const SizedBox(width: 6),
+            PopupMenuButton<String>(
+              tooltip: 'Captions & Subtitles',
+              onSelected: _handleCaptionAction,
+              itemBuilder: (context) => [
+                const PopupMenuItem(
+                  value: 'import_srt',
+                  child: Row(
+                    children: [
+                      Icon(Icons.subtitles, size: 18),
+                      SizedBox(width: 8),
+                      Expanded(child: Text('Import SRT File...')),
+                    ],
                   ),
                 ),
-                IconButton(
-                  icon: const Icon(Icons.add, size: 20),
-                  tooltip: 'Import Asset',
-                  onPressed: _importMedia,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
+                const PopupMenuItem(
+                  value: 'import_ai',
+                  child: Row(
+                    children: [
+                      Icon(Icons.auto_awesome, size: 18),
+                      SizedBox(width: 8),
+                      Expanded(child: Text('Import from AI Clip Studio')),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'import_whisper',
+                  child: Row(
+                    children: [
+                      Icon(Icons.description, size: 18),
+                      SizedBox(width: 8),
+                      Expanded(child: Text('Import Whisper JSON...')),
+                    ],
+                  ),
                 ),
               ],
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  border: Border.all(color: EditorTheme.border),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.subtitles, size: 16),
+                    SizedBox(width: 6),
+                    Text('Captions', style: TextStyle(fontSize: 12)),
+                    Icon(Icons.arrow_drop_down, size: 16),
+                  ],
+                ),
+              ),
             ),
-          ),
-          Expanded(
-            child: assets.isEmpty
-                ? const Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(16.0),
-                      child: Text(
-                        'No media imported.\nClick "Import Media" to add video, audio, or images.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: Colors.black54, fontSize: 12),
-                      ),
-                    ),
-                  )
-                : ListView.separated(
-                    itemCount: assets.length,
-                    separatorBuilder: (context, index) =>
-                        const Divider(height: 1),
-                    itemBuilder: (context, index) {
-                      final asset = assets[index];
-                      IconData typeIcon = Icons.movie;
-                      if (asset.type == 'audio') {
-                        typeIcon = Icons.audiotrack;
-                      } else if (asset.type == 'image') {
-                        typeIcon = Icons.image;
-                      }
-
-                      final tile = ListTile(
-                        dense: true,
-                        leading: Icon(
-                          typeIcon,
-                          color: asset.isMissing ? Colors.red : Colors.blueGrey,
-                        ),
-                        title: Text(
-                          p.basename(asset.path),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                            color: asset.isMissing ? Colors.red : null,
-                          ),
-                        ),
-                        subtitle: Text(
-                          '${asset.type.toUpperCase()} • ${asset.durationSeconds.toStringAsFixed(1)}s${asset.isMissing ? " [Missing]" : ""}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: asset.isMissing ? Colors.red : null,
-                          ),
-                        ),
-                        trailing: IconButton(
-                          icon: const Icon(Icons.add_to_photos, size: 18),
-                          tooltip: 'Add to timeline at playhead',
-                          onPressed: () => _addAssetToTimeline(asset),
-                        ),
-                      );
-
-                      return Draggable<MediaAsset>(
-                        data: asset,
-                        feedback: Material(
-                          elevation: 6,
-                          borderRadius: BorderRadius.circular(4),
-                          color: Colors.blueAccent,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(typeIcon, color: Colors.white, size: 16),
-                                const SizedBox(width: 6),
-                                Text(
-                                  p.basename(asset.path),
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        childWhenDragging: Opacity(opacity: 0.3, child: tile),
-                        child: tile,
-                      );
-                    },
-                  ),
-          ),
-        ],
+            const SizedBox(width: 6),
+            OutlinedButton.icon(
+              key: const ValueKey('toolbar_export_button'),
+              onPressed: _handleExportTimeline,
+              icon: const Icon(Icons.file_download, size: 16),
+              label: const Text('Export', style: TextStyle(fontSize: 12)),
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                side: const BorderSide(color: EditorTheme.border),
+              ),
+            ),
+            const VerticalDivider(width: 16, indent: 8, endIndent: 8),
+            IconButton(
+              icon: Icon(
+                _timelineController.isSnappingEnabled
+                    ? Icons.straighten
+                    : Icons.straighten_outlined,
+                size: 18,
+                color: _timelineController.isSnappingEnabled
+                    ? EditorTheme.accent
+                    : EditorTheme.textMuted,
+              ),
+              tooltip: _timelineController.isSnappingEnabled
+                  ? 'Snapping Enabled (Click to Disable)'
+                  : 'Snapping Disabled (Click to Enable)',
+              onPressed: () {
+                setState(() {
+                  _timelineController.toggleSnapping();
+                });
+              },
+            ),
+            const VerticalDivider(width: 16, indent: 8, endIndent: 8),
+            IconButton(
+              icon: const Icon(Icons.zoom_out, size: 18),
+              tooltip: 'Zoom Out',
+              onPressed: () => _timelineController.setZoomLevel(
+                _timelineController.zoomLevel * 0.8,
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.zoom_in, size: 18),
+              tooltip: 'Zoom In',
+              onPressed: () => _timelineController.setZoomLevel(
+                _timelineController.zoomLevel * 1.2,
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.fit_screen, size: 18),
+              tooltip: 'Fit Timeline',
+              onPressed: () {
+                final width = MediaQuery.of(context).size.width;
+                _timelineController.fitTimeline(width);
+              },
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -988,6 +1192,69 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     return fallback;
   }
 
+  Widget _buildMissingAssetPlaceholder(String path) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.warning_amber_rounded,
+              color: Colors.amber,
+              size: 48,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Media file missing:\n$path',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.amber),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOverflowPlaceholder(TimelineTrack track, TimelineClip clip) {
+    return Center(
+      child: Container(
+        margin: const EdgeInsets.all(16),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: Colors.black87,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: Colors.amberAccent,
+            width: 1.5,
+            style: BorderStyle.solid,
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.layers_clear, color: Colors.amberAccent, size: 28),
+            const SizedBox(height: 6),
+            Text(
+              'Video Track "${track.id}"',
+              style: const TextStyle(
+                color: Colors.amberAccent,
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 2),
+            const Text(
+              'Decoder limit reached (4 max) — layer available in export',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white70, fontSize: 10),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildVideoPreview() {
     final project = _currentProject;
     // If no project or no media assets at all
@@ -1003,172 +1270,288 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
       );
     }
 
-    final playhead = _timelineController.playheadPosition;
-
-    // Base video/gap layer
-    Widget baseVideoLayer;
-    if (_playbackController.activeAsset?.isMissing == true) {
-      baseVideoLayer = Center(
-        child: Padding(
-          padding: const EdgeInsets.all(16.0),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(
-                Icons.warning_amber_rounded,
-                color: Colors.amber,
-                size: 48,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Media file missing:\n${_playbackController.activeAsset!.path}',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.amber),
-              ),
-            ],
-          ),
-        ),
-      );
-    } else if (_playbackController.isGap ||
-        _playbackController.activeClip == null) {
-      baseVideoLayer = Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.space_bar, color: Colors.white24, size: 36),
-            const SizedBox(height: 6),
-            Text(
-              'Timeline Gap (${playhead.toStringAsFixed(2)}s)',
-              style: const TextStyle(color: Colors.white38, fontSize: 12),
-            ),
-          ],
-        ),
-      );
-    } else {
-      baseVideoLayer = widget.mediaPlayerService.buildVideoWidget();
-    }
-
-    // Active text overlays at current playhead
-    final textOverlays = <Widget>[];
-    for (final track in project.tracks) {
-      if (track.type != 'text' || track.isHidden) continue;
-      for (final clip in track.clips) {
-        final start = clip.timelineStartTime;
-        final end = start + clip.sourceDuration;
-        if (playhead >= start && playhead < end) {
-          final textConfig = clip.textConfig;
-          if (textConfig != null && textConfig.text.trim().isNotEmpty) {
-            final fade = _playbackController.calculateFadeFactor(
-              clip,
-              playhead,
-            );
-            final opacity = (clip.opacity * fade).clamp(0.0, 1.0);
-            final color = _parseColorHex(textConfig.colorHex);
-            TextAlign align = TextAlign.center;
-            if (textConfig.alignment == 'left') align = TextAlign.left;
-            if (textConfig.alignment == 'right') align = TextAlign.right;
-
-            final alignX = (textConfig.xPos.clamp(0.0, 1.0) * 2.0) - 1.0;
-            final alignY = (textConfig.yPos.clamp(0.0, 1.0) * 2.0) - 1.0;
-
-            textOverlays.add(
-              Align(
-                alignment: Alignment(alignX, alignY),
-                child: Opacity(
-                  opacity: opacity,
-                  child: Padding(
-                    padding: const EdgeInsets.all(8.0),
-                    child: Text(
-                      textConfig.text,
-                      textAlign: align,
-                      style: TextStyle(
-                        fontFamily: textConfig.fontFamily,
-                        fontSize: textConfig.fontSize,
-                        color: color,
-                        shadows: const [
-                          Shadow(
-                            color: Colors.black,
-                            blurRadius: 4,
-                            offset: Offset(1, 1),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }
-        }
-      }
-    }
-
-    // Active caption segments at current playhead
-    final captionWidgets = <Widget>[];
-    for (final track in project.tracks) {
-      if (track.type != 'caption' || track.isHidden) continue;
-      for (final clip in track.clips) {
-        final start = clip.timelineStartTime;
-        final end = start + clip.sourceDuration;
-        if (playhead >= start && playhead < end) {
-          final captionConfig = clip.captionConfig;
-          if (captionConfig != null && captionConfig.text.trim().isNotEmpty) {
-            captionWidgets.add(
-              Align(
-                alignment: const Alignment(0.0, 0.85),
-                child: Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 24),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withAlpha(190),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    captionConfig.text,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      shadows: [
-                        Shadow(
-                          color: Colors.black,
-                          blurRadius: 4,
-                          offset: Offset(0, 1),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }
-        }
-      }
-    }
-
     final exportSettings = project.exportSettings;
     final double aspectRatio =
         (exportSettings != null && exportSettings.resolutionHeight > 0)
         ? (exportSettings.resolutionWidth / exportSettings.resolutionHeight)
         : (16 / 9);
 
-    return Container(
-      color: Colors.black,
-      child: Center(
-        child: AspectRatio(
-          aspectRatio: aspectRatio,
-          child: ClipRect(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                baseVideoLayer,
-                ...textOverlays,
-                ...captionWidgets,
-              ],
+    return RepaintBoundary(
+      child: Container(
+        color: Colors.black,
+        child: Center(
+          child: AspectRatio(
+            aspectRatio: aspectRatio,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final canvasWidth = constraints.maxWidth;
+                final canvasHeight = constraints.maxHeight;
+
+                return ValueListenableBuilder<double>(
+                  valueListenable:
+                      _playbackController.playbackPositionListenable,
+                  builder: (context, playhead, _) {
+                    final visibleVideoTracks = project.tracks
+                        .where((t) => t.type == 'video' && !t.isHidden)
+                        .toList();
+
+                    // Active text overlays at current playhead
+                    final textOverlays = <Widget>[];
+                    for (final track in project.tracks) {
+                      if (track.type != 'text' || track.isHidden) continue;
+                      for (final clip in track.clips) {
+                        final start = clip.timelineStartTime;
+                        final end = clip.timelineEndTime;
+                        if (playhead >= start && playhead < end) {
+                          final textConfig = clip.textConfig;
+                          if (textConfig != null && textConfig.text.trim().isNotEmpty) {
+                            final fade = _playbackController.calculateFadeFactor(
+                              clip,
+                              playhead,
+                            );
+                            final opacity = (clip.opacity * fade).clamp(0.0, 1.0);
+                            final color = _parseColorHex(textConfig.colorHex);
+                            TextAlign align = TextAlign.center;
+                            if (textConfig.alignment == 'left') align = TextAlign.left;
+                            if (textConfig.alignment == 'right') align = TextAlign.right;
+
+                            final alignX = (textConfig.xPos.clamp(0.0, 1.0) * 2.0) - 1.0;
+                            final alignY = (textConfig.yPos.clamp(0.0, 1.0) * 2.0) - 1.0;
+
+                            textOverlays.add(
+                              Align(
+                                alignment: Alignment(alignX, alignY),
+                                child: Opacity(
+                                  opacity: opacity,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(8.0),
+                                    child: Text(
+                                      textConfig.text,
+                                      textAlign: align,
+                                      style: TextStyle(
+                                        fontFamily: textConfig.fontFamily,
+                                        fontSize: textConfig.fontSize,
+                                        color: color,
+                                        shadows: const [
+                                          Shadow(
+                                            color: Colors.black,
+                                            blurRadius: 4,
+                                            offset: Offset(1, 1),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }
+                        }
+                      }
+                    }
+
+                    // Active caption segments at current playhead
+                    final captionWidgets = <Widget>[];
+                    for (final track in project.tracks) {
+                      if (track.type != 'caption' || track.isHidden) continue;
+                      for (final clip in track.clips) {
+                        final start = clip.timelineStartTime;
+                        final end = clip.timelineEndTime;
+                        if (playhead >= start && playhead < end) {
+                          final captionConfig = clip.captionConfig;
+                          if (captionConfig != null && captionConfig.text.trim().isNotEmpty) {
+                            captionWidgets.add(
+                              Align(
+                                alignment: const Alignment(0.0, 0.85),
+                                child: Container(
+                                  margin: const EdgeInsets.symmetric(horizontal: 24),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withAlpha(190),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    captionConfig.text,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                      shadows: [
+                                        Shadow(
+                                          color: Colors.black,
+                                          blurRadius: 4,
+                                          offset: Offset(0, 1),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          }
+                        }
+                      }
+                    }
+
+                    // Composite video layers in Z-order: lower video tracks in background, upper in foreground
+                    final videoLayers = <Widget>[];
+                    final stackedVideoTracks = visibleVideoTracks.reversed.toList();
+
+                    for (final track in stackedVideoTracks) {
+                      TimelineClip? clip;
+                      for (final c in track.clips) {
+                        if (playhead >= c.timelineStartTime && playhead < c.timelineEndTime) {
+                          clip = c;
+                          break;
+                        }
+                      }
+                      if (clip == null) continue;
+
+                      Widget rawVideoWidget;
+                      if (visibleVideoTracks.isNotEmpty && track.id == visibleVideoTracks[0].id) {
+                        // Foreground video track (Slot 0)
+                        if (_playbackController.activeAsset?.isMissing == true) {
+                          rawVideoWidget = _buildMissingAssetPlaceholder(_playbackController.activeAsset!.path);
+                        } else {
+                          rawVideoWidget = widget.mediaPlayerService.buildVideoWidget();
+                        }
+                      } else if (_playbackController.activeVideoLeases.containsKey(track.id)) {
+                        // Secondary video track with active lease
+                        final lease = _playbackController.activeVideoLeases[track.id];
+                        PlayerPoolHandle? handle;
+                        for (final h in _playbackController.poolManager.handles.values) {
+                          if (h.activeLease?.matches(lease) == true) {
+                            handle = h;
+                            break;
+                          }
+                        }
+                        if (handle != null) {
+                          rawVideoWidget = handle.player.buildVideoWidget();
+                        } else {
+                          rawVideoWidget = const SizedBox.shrink();
+                        }
+                      } else if (_playbackController.overflowUnleasedTracks.contains(track.id)) {
+                        // Video track exceeding 4-decoder reservation limit
+                        rawVideoWidget = _buildOverflowPlaceholder(track, clip);
+                      } else {
+                        rawVideoWidget = const SizedBox.shrink();
+                      }
+
+                      // Apply clip transformations: scale, rotate, translate, opacity, and fade
+                      final fade = _playbackController.calculateFadeFactor(clip, playhead);
+                      final effectiveOpacity = (clip.opacity * fade).clamp(0.0, 1.0);
+
+                      Widget transformed = rawVideoWidget;
+
+                      // 1. Scale around center
+                      if (clip.scale != 1.0) {
+                        transformed = Transform.scale(
+                          scale: clip.scale,
+                          alignment: Alignment.center,
+                          child: transformed,
+                        );
+                      }
+
+                      // 2. Rotate around center (clockwise degrees to radians)
+                      if (clip.rotation != 0.0) {
+                        transformed = Transform.rotate(
+                          angle: clip.rotation * math.pi / 180.0,
+                          alignment: Alignment.center,
+                          child: transformed,
+                        );
+                      }
+
+                      // 3. Translate in canvas space
+                      if (clip.posX != 0.0 || clip.posY != 0.0) {
+                        transformed = Transform.translate(
+                          offset: Offset(
+                            clip.posX * (canvasWidth / 2.0),
+                            clip.posY * (canvasHeight / 2.0),
+                          ),
+                          child: transformed,
+                        );
+                      }
+
+                      // 4. Opacity & Fade
+                      if (effectiveOpacity < 1.0) {
+                        transformed = Opacity(
+                          opacity: effectiveOpacity,
+                          child: transformed,
+                        );
+                      }
+
+                      videoLayers.add(transformed);
+                    }
+
+                    // If no video layers are active at current playhead, render timeline gap
+                    if (videoLayers.isEmpty) {
+                      videoLayers.add(
+                        Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.space_bar, color: Colors.white24, size: 36),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Timeline Gap (${playhead.toStringAsFixed(2)}s)',
+                                style: const TextStyle(color: Colors.white38, fontSize: 12),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }
+
+                    // Warning badge for overflow layers available in export
+                    Widget? overflowBadge;
+                    if (_playbackController.overflowUnleasedTracks.isNotEmpty) {
+                      overflowBadge = Positioned(
+                        top: 10,
+                        right: 10,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.black87,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.amber, width: 1),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.warning_amber_rounded, size: 14, color: Colors.amber),
+                              SizedBox(width: 5),
+                              Text(
+                                'Overflow layers available in export',
+                                style: TextStyle(
+                                  color: Colors.amber,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }
+
+                    return ClipRect(
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          ...videoLayers,
+                          ?overflowBadge,
+                          ...textOverlays,
+                          ...captionWidgets,
+                        ],
+                      ),
+                    );
+                  },
+                );
+              },
             ),
           ),
         ),

@@ -6,6 +6,70 @@ abstract class TimelineCommand {
   void undo();
 }
 
+/// Exception thrown when a [CompositeCommand] fails to execute and roll back cleanly.
+class CompositeCommandRollbackException implements Exception {
+  final Object originalError;
+  final StackTrace originalStackTrace;
+  final Object rollbackError;
+  final StackTrace rollbackStackTrace;
+
+  CompositeCommandRollbackException({
+    required this.originalError,
+    required this.originalStackTrace,
+    required this.rollbackError,
+    required this.rollbackStackTrace,
+  });
+
+  @override
+  String toString() =>
+      'CompositeCommandRollbackException: Rollback failed ($rollbackError) following original error: $originalError';
+}
+
+/// Composite command that bundles multiple atomic commands into a single undoable transaction.
+/// If any child command throws during [execute], all successfully executed preceding children
+/// are rolled back in reverse order, and the original error is rethrown.
+class CompositeCommand extends TimelineCommand {
+  final List<TimelineCommand> commands;
+  final String description;
+
+  CompositeCommand(this.commands, {this.description = ''});
+
+  @override
+  void execute() {
+    final executed = <TimelineCommand>[];
+    for (int i = 0; i < commands.length; i++) {
+      final cmd = commands[i];
+      try {
+        cmd.execute();
+        executed.add(cmd);
+      } catch (e, stack) {
+        // Attempt reverse-order rollback on already successfully executed commands
+        try {
+          for (final rollbackCmd in executed.reversed) {
+            rollbackCmd.undo();
+          }
+        } catch (rollbackError, rollbackStack) {
+          throw CompositeCommandRollbackException(
+            originalError: e,
+            originalStackTrace: stack,
+            rollbackError: rollbackError,
+            rollbackStackTrace: rollbackStack,
+          );
+        }
+        rethrow;
+      }
+    }
+  }
+
+  @override
+  void undo() {
+    // Undo in reverse order of execution to preserve relational integrity
+    for (final cmd in commands.reversed) {
+      cmd.undo();
+    }
+  }
+}
+
 class TrimClipCommand extends TimelineCommand {
   final TimelineTrack track;
   final TimelineClip originalClip;
@@ -42,15 +106,21 @@ class SplitClipCommand extends TimelineCommand {
   late final TimelineClip _leftClip;
   late final TimelineClip _rightClip;
 
+  TimelineClip get leftClip => _leftClip;
+  TimelineClip get rightClip => _rightClip;
+
   SplitClipCommand({
     required this.track,
     required this.originalClip,
     required this.splitTimeInTimeline,
   }) {
-    // Calculate the point of split in the source media
-    final double offset = splitTimeInTimeline - originalClip.timelineStartTime;
-    final double newLeftDuration = offset;
-    final double newRightDuration = originalClip.sourceDuration - offset;
+    final speed = originalClip.playbackSpeed > 0 ? originalClip.playbackSpeed : 1.0;
+    // Calculate the point of split in the source media factoring in playbackSpeed:
+    // sourceOffset = timelineOffset * playbackSpeed
+    final double timelineOffset = splitTimeInTimeline - originalClip.timelineStartTime;
+    final double sourceOffset = (timelineOffset * speed).clamp(0.0, originalClip.sourceDuration);
+    final double newLeftDuration = sourceOffset;
+    final double newRightDuration = originalClip.sourceDuration - sourceOffset;
 
     final newId = const Uuid().v4();
 
@@ -58,7 +128,7 @@ class SplitClipCommand extends TimelineCommand {
 
     _rightClip = originalClip.copyWith(
       id: newId,
-      sourceStartTime: originalClip.sourceStartTime + offset,
+      sourceStartTime: originalClip.sourceStartTime + sourceOffset,
       sourceDuration: newRightDuration,
       timelineStartTime: splitTimeInTimeline,
     );
@@ -76,13 +146,20 @@ class SplitClipCommand extends TimelineCommand {
 
   @override
   void undo() {
+    // Locate the insertion index based on _leftClip if present, otherwise default to track.clips.length
     final leftIndex = track.clips.indexWhere((c) => c.id == _leftClip.id);
-    if (leftIndex != -1) {
-      track.clips.removeAt(leftIndex); // Remove left
-      // _rightClip is at the same index now
-      track.clips.removeAt(leftIndex); // Remove right
-      track.clips.insert(leftIndex, originalClip);
-    }
+    final rightIndex = track.clips.indexWhere((c) => c.id == _rightClip.id);
+
+    // Safely remove specifically _leftClip and _rightClip by unique ID,
+    // guaranteeing unrelated clips on the track are never deleted even if clips were reordered.
+    track.clips.removeWhere((c) => c.id == _leftClip.id);
+    track.clips.removeWhere((c) => c.id == _rightClip.id);
+
+    final targetIndex = leftIndex != -1
+        ? leftIndex.clamp(0, track.clips.length)
+        : (rightIndex != -1 ? rightIndex.clamp(0, track.clips.length) : track.clips.length);
+
+    track.clips.insert(targetIndex, originalClip);
   }
 }
 
@@ -166,12 +243,14 @@ class DuplicateClipCommand extends TimelineCommand {
   late final TimelineClip _duplicatedClip;
   int _insertedIndex = -1;
 
+  TimelineClip get duplicatedClip => _duplicatedClip;
+
   DuplicateClipCommand({required this.track, required this.originalClip}) {
     // Duplicate next to original
     _duplicatedClip = originalClip.copyWith(
       id: const Uuid().v4(),
       timelineStartTime:
-          originalClip.timelineStartTime + originalClip.sourceDuration,
+          originalClip.timelineStartTime + originalClip.timelineDuration,
     );
   }
 
@@ -275,5 +354,90 @@ class AddClipsBatchCommand extends TimelineCommand {
   void undo() {
     final clipIds = clips.map((c) => c.id).toSet();
     track.clips.removeWhere((c) => clipIds.contains(c.id));
+  }
+}
+
+/// Command to add a track to the project.
+class AddTrackCommand extends TimelineCommand {
+  final EditorProject project;
+  final TimelineTrack track;
+  final int? index;
+
+  AddTrackCommand({
+    required this.project,
+    required this.track,
+    this.index,
+  });
+
+  @override
+  void execute() {
+    if (index != null && index! >= 0 && index! <= project.tracks.length) {
+      project.tracks.insert(index!, track);
+    } else {
+      project.tracks.add(track);
+    }
+  }
+
+  @override
+  void undo() {
+    project.tracks.removeWhere((t) => t.id == track.id);
+  }
+}
+
+/// Command to delete a track from the project.
+class DeleteTrackCommand extends TimelineCommand {
+  final EditorProject project;
+  final TimelineTrack track;
+  late final int originalIndex;
+
+  DeleteTrackCommand({
+    required this.project,
+    required this.track,
+  }) {
+    originalIndex = project.tracks.indexOf(track);
+  }
+
+  @override
+  void execute() {
+    project.tracks.remove(track);
+  }
+
+  @override
+  void undo() {
+    if (originalIndex >= 0 && originalIndex <= project.tracks.length) {
+      project.tracks.insert(originalIndex, track);
+    } else {
+      project.tracks.add(track);
+    }
+  }
+}
+
+/// Command to reorder tracks in the project.
+class ReorderTrackCommand extends TimelineCommand {
+  final EditorProject project;
+  final int oldIndex;
+  final int newIndex;
+
+  ReorderTrackCommand({
+    required this.project,
+    required this.oldIndex,
+    required this.newIndex,
+  });
+
+  @override
+  void execute() {
+    if (oldIndex < 0 || oldIndex >= project.tracks.length) return;
+    final clampedNewIndex = newIndex.clamp(0, project.tracks.length - 1);
+    final track = project.tracks.removeAt(oldIndex);
+    project.tracks.insert(clampedNewIndex, track);
+  }
+
+  @override
+  void undo() {
+    final clampedNewIndex = newIndex.clamp(0, project.tracks.length - 1);
+    if (clampedNewIndex < 0 || clampedNewIndex >= project.tracks.length) return;
+    final track = project.tracks.removeAt(clampedNewIndex);
+    final clampedOldIndex = oldIndex.clamp(0, project.tracks.length);
+    project.tracks.insert(clampedOldIndex, track);
   }
 }
