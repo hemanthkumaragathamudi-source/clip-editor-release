@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
@@ -474,6 +475,81 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     }
   }
 
+  Future<bool> _loadProjectFromPath(String path) async {
+    try {
+      final project = await _projectStorageService.loadProject(path);
+      if (project == null) {
+        throw const FormatException('Project could not be loaded.');
+      }
+
+      final isDir = await FileSystemEntity.isDirectory(path);
+      final projectDir = isDir ? path : p.dirname(path);
+
+      if (!mounted) return false;
+
+      setState(() {
+        _projectFolderPath = projectDir;
+        _selectedAssetId = null;
+        _playbackController.resetProjectState();
+        _timelineController.setProject(project);
+      });
+
+      // Check for missing media files
+      final missingAssets =
+          project.mediaAssets.where((a) => a.isMissing).toList();
+      if (mounted) {
+        if (missingAssets.isNotEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Warning: ${missingAssets.length} media asset(s) not found in original locations.',
+              ),
+              backgroundColor: Colors.orange,
+              duration: const Duration(seconds: 5),
+            ),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Loaded project: ${project.name}')),
+          );
+        }
+      }
+      return true;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error loading project: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+      return false;
+    }
+  }
+
+  Future<void> _handleLoadProject() async {
+    try {
+      final file = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: ['json', 'clipproj'],
+        dialogTitle: 'Open Project File',
+      );
+      if (file != null && file.path != null) {
+        await _loadProjectFromPath(file.path!);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error selecting project: $e'),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _handleSaveProject() async {
     if (_currentProject == null) return;
     if (_projectFolderPath == null) {
@@ -506,7 +582,10 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   Future<void> _handleSaveProjectAs() async {
     if (_currentProject == null) return;
     try {
-      final selectedDir = await FilePicker.getDirectoryPath();
+      final selectedDir = await FilePicker.getDirectoryPath(
+        dialogTitle: 'Select Project Directory',
+      );
+
       if (selectedDir != null) {
         _projectFolderPath = selectedDir;
         await _projectStorageService.saveProject(_currentProject!, selectedDir);
@@ -529,50 +608,48 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     }
   }
 
-  Future<void> _handleLoadProject() async {
-    try {
-      final selectedDir = await FilePicker.getDirectoryPath();
-      if (selectedDir != null) {
-        final project = await _projectStorageService.loadProject(selectedDir);
-        if (project != null) {
-          setState(() {
-            _projectFolderPath = selectedDir;
-            _selectedAssetId = null;
-            _playbackController.resetProjectState();
-            _timelineController.setProject(project);
-          });
+  Future<void> _handleDroppedOrImportedFiles(List<String> paths) async {
+    if (paths.isEmpty) return;
 
-          // Check for missing media files
-          final missingAssets =
-              project.mediaAssets.where((a) => a.isMissing).toList();
-          if (mounted) {
-            if (missingAssets.isNotEmpty) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    'Warning: ${missingAssets.length} media asset(s) not found in original locations.',
-                  ),
-                  backgroundColor: Colors.orange,
-                  duration: const Duration(seconds: 5),
-                ),
-              );
-            } else {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Loaded project: ${project.name}')),
-              );
-            }
-          }
+    final projectFiles = <String>[];
+    final mediaFiles = <String>[];
+
+    for (final rawPath in paths) {
+      if (rawPath.trim().isEmpty) continue;
+      final ext = p.extension(rawPath).toLowerCase();
+      if (ext == '.json' || ext == '.clipproj') {
+        projectFiles.add(rawPath);
+      } else {
+        mediaFiles.add(rawPath);
+      }
+    }
+
+    // 1. Process project files if any
+    if (projectFiles.isNotEmpty) {
+      if (projectFiles.length > 1) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Multiple project files dropped. Please open projects one at a time.',
+              ),
+              backgroundColor: Colors.orange,
+            ),
+          );
+        }
+      } else {
+        final projectPath = projectFiles.first;
+        final loaded = await _loadProjectFromPath(projectPath);
+        if (!loaded) {
+          // If project loading failed, do not proceed with media files into invalid state
+          return;
         }
       }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Error loading project: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
+    }
+
+    // 2. Process media files if any
+    if (mediaFiles.isNotEmpty) {
+      await _importFiles(mediaFiles);
     }
   }
 
@@ -608,6 +685,10 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   Widget build(BuildContext context) {
     return CallbackShortcuts(
       bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyO, control: true): () =>
+            _handleLoadProject(),
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
+            _handleSaveProject(),
         const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
             _timelineController.undo(),
         const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
@@ -616,6 +697,16 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
             _timelineController.splitSelectedClipAtPlayhead(),
         const SingleActivator(LogicalKeyboardKey.keyD, control: true): () =>
             _timelineController.duplicateSelectedClip(),
+        const SingleActivator(LogicalKeyboardKey.keyA, control: true): () {
+          if (!_isTextInputFocused()) {
+            _timelineController.selectAllClips();
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (!_isTextInputFocused()) {
+            _timelineController.clearSelection();
+          }
+        },
         const SingleActivator(LogicalKeyboardKey.home): () =>
             _playbackController.seek(0.0),
         const SingleActivator(LogicalKeyboardKey.end): () =>
@@ -738,7 +829,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                 flex: 2,
                 child: Row(
                   children: [
-                    // Media Library panel
+                    // Media Library panel (has its own DropTarget)
                     SizedBox(
                       width: 320,
                       child: MediaLibraryPanel(
@@ -747,7 +838,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                         onSelectAsset: (id) =>
                             setState(() => _selectedAssetId = id),
                         onImportMedia: _importMedia,
-                        onImportFiles: _importFiles,
+                        onImportFiles: _handleDroppedOrImportedFiles,
                         onAddAssetToTimeline: _addAssetToTimeline,
                         onAddText: _handleAddTextOverlay,
                         onCaptionAction: _handleCaptionAction,
@@ -755,14 +846,22 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                     ),
                     const VerticalDivider(width: 1, color: EditorTheme.border),
 
-                    // Central video preview with transport bar
+                    // Central video preview with transport bar wrapped in DropTarget
                     Expanded(
                       flex: 3,
-                      child: Column(
-                        children: [
-                          Expanded(child: _buildVideoPreview()),
-                          _buildPreviewTransportBar(),
-                        ],
+                      child: DropTarget(
+                        onDragDone: (details) async {
+                          final paths = details.files.map((f) => f.path).toList();
+                          if (paths.isNotEmpty) {
+                            await _handleDroppedOrImportedFiles(paths);
+                          }
+                        },
+                        child: Column(
+                          children: [
+                            Expanded(child: _buildVideoPreview()),
+                            _buildPreviewTransportBar(),
+                          ],
+                        ),
                       ),
                     ),
                     const VerticalDivider(width: 1, color: EditorTheme.border),
@@ -779,10 +878,21 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
               // Timeline editing toolbar directly above timeline tracks
               _buildTimelineToolbar(),
 
-              // Timeline area
+              // Timeline area wrapped in DropTarget
               Expanded(
                 flex: 1,
-                child: InteractiveTimeline(controller: _timelineController),
+                child: DropTarget(
+                  onDragDone: (details) async {
+                    final paths = details.files.map((f) => f.path).toList();
+                    if (paths.isNotEmpty) {
+                      await _handleDroppedOrImportedFiles(paths);
+                    }
+                  },
+                  child: InteractiveTimeline(
+                    controller: _timelineController,
+                    playbackController: _playbackController,
+                  ),
+                ),
               ),
             ],
           ),
@@ -820,9 +930,9 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
           final content = Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Formatted timecode & seconds display
+              // Formatted timecode & seconds display (reflects real-time playback clock)
               ValueListenableBuilder<double>(
-                valueListenable: _timelineController.playheadNotifier,
+                valueListenable: _playbackController.playbackPositionListenable,
                 builder: (context, playhead, _) {
                   final totalDuration =
                       _playbackController.getTotalTimelineDuration();
@@ -1178,7 +1288,8 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                 final canvasHeight = constraints.maxHeight;
 
                 return ValueListenableBuilder<double>(
-                  valueListenable: _timelineController.playheadNotifier,
+                  valueListenable:
+                      _playbackController.playbackPositionListenable,
                   builder: (context, playhead, _) {
                     final visibleVideoTracks = project.tracks
                         .where((t) => t.type == 'video' && !t.isHidden)

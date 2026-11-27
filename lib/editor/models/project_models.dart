@@ -50,7 +50,7 @@ class EditorProject {
 
 class MediaAsset {
   final String id;
-  final String path;
+  String path;
   final String type; // e.g., 'video', 'audio', 'image'
   final double durationSeconds;
   bool isMissing;
@@ -66,6 +66,26 @@ class MediaAsset {
     this.waveformPeaks,
     DateTime? dateAdded,
   }) : dateAdded = dateAdded ?? DateTime.now();
+
+  MediaAsset copyWith({
+    String? id,
+    String? path,
+    String? type,
+    double? durationSeconds,
+    bool? isMissing,
+    List<double>? waveformPeaks,
+    DateTime? dateAdded,
+  }) {
+    return MediaAsset(
+      id: id ?? this.id,
+      path: path ?? this.path,
+      type: type ?? this.type,
+      durationSeconds: durationSeconds ?? this.durationSeconds,
+      isMissing: isMissing ?? this.isMissing,
+      waveformPeaks: waveformPeaks ?? this.waveformPeaks,
+      dateAdded: dateAdded ?? this.dateAdded,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'id': id,

@@ -6,6 +6,70 @@ abstract class TimelineCommand {
   void undo();
 }
 
+/// Exception thrown when a [CompositeCommand] fails to execute and roll back cleanly.
+class CompositeCommandRollbackException implements Exception {
+  final Object originalError;
+  final StackTrace originalStackTrace;
+  final Object rollbackError;
+  final StackTrace rollbackStackTrace;
+
+  CompositeCommandRollbackException({
+    required this.originalError,
+    required this.originalStackTrace,
+    required this.rollbackError,
+    required this.rollbackStackTrace,
+  });
+
+  @override
+  String toString() =>
+      'CompositeCommandRollbackException: Rollback failed ($rollbackError) following original error: $originalError';
+}
+
+/// Composite command that bundles multiple atomic commands into a single undoable transaction.
+/// If any child command throws during [execute], all successfully executed preceding children
+/// are rolled back in reverse order, and the original error is rethrown.
+class CompositeCommand extends TimelineCommand {
+  final List<TimelineCommand> commands;
+  final String description;
+
+  CompositeCommand(this.commands, {this.description = ''});
+
+  @override
+  void execute() {
+    final executed = <TimelineCommand>[];
+    for (int i = 0; i < commands.length; i++) {
+      final cmd = commands[i];
+      try {
+        cmd.execute();
+        executed.add(cmd);
+      } catch (e, stack) {
+        // Attempt reverse-order rollback on already successfully executed commands
+        try {
+          for (final rollbackCmd in executed.reversed) {
+            rollbackCmd.undo();
+          }
+        } catch (rollbackError, rollbackStack) {
+          throw CompositeCommandRollbackException(
+            originalError: e,
+            originalStackTrace: stack,
+            rollbackError: rollbackError,
+            rollbackStackTrace: rollbackStack,
+          );
+        }
+        rethrow;
+      }
+    }
+  }
+
+  @override
+  void undo() {
+    // Undo in reverse order of execution to preserve relational integrity
+    for (final cmd in commands.reversed) {
+      cmd.undo();
+    }
+  }
+}
+
 class TrimClipCommand extends TimelineCommand {
   final TimelineTrack track;
   final TimelineClip originalClip;
@@ -178,6 +242,8 @@ class DuplicateClipCommand extends TimelineCommand {
   final TimelineClip originalClip;
   late final TimelineClip _duplicatedClip;
   int _insertedIndex = -1;
+
+  TimelineClip get duplicatedClip => _duplicatedClip;
 
   DuplicateClipCommand({required this.track, required this.originalClip}) {
     // Duplicate next to original

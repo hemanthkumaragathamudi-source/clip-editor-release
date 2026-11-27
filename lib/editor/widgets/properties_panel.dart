@@ -74,16 +74,47 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
                     const Icon(Icons.tune, size: 18, color: EditorTheme.accent),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        selectedClip == null
-                            ? 'Project Settings'
-                            : 'Properties: ${selectedTrack?.type.toUpperCase() ?? "CLIP"}',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13,
-                          color: EditorTheme.textPrimary,
-                        ),
-                        overflow: TextOverflow.ellipsis,
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              selectedClip == null
+                                  ? 'Project Settings'
+                                  : 'Properties: ${selectedTrack?.type.toUpperCase() ?? "CLIP"}',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                                color: EditorTheme.textPrimary,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (widget.controller.selectedClipCount > 1) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: EditorTheme.accent.withAlpha(50),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: EditorTheme.accent.withAlpha(120),
+                                  width: 1,
+                                ),
+                              ),
+                              child: Text(
+                                '${widget.controller.selectedClipCount} clips selected',
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                  color: EditorTheme.accent,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ],

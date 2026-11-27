@@ -11,7 +11,9 @@ class TimelineController extends ChangeNotifier {
   double _zoomLevel = 1.0;
   double _scrollOffset = 0.0;
   double _playheadPosition = 0.0; // In seconds
-  String? _selectedClipId;
+  final Set<String> _selectedClipIds = <String>{};
+  String? _primarySelectedClipId;
+  String? _anchorClipId;
 
   /// Dedicated notifier for high-frequency playhead position changes.
   /// Isolates playhead movement from project/clip structure rebuilds.
@@ -38,7 +40,19 @@ class TimelineController extends ChangeNotifier {
   double get zoomLevel => _zoomLevel;
   double get scrollOffset => _scrollOffset;
   double get playheadPosition => _playheadPosition;
-  String? get selectedClipId => _selectedClipId;
+
+  /// Active primary clip ID for properties inspection (backward-compatible).
+  String? get selectedClipId =>
+      _primarySelectedClipId ?? (_selectedClipIds.isNotEmpty ? _selectedClipIds.last : null);
+
+  /// Immutable set of all currently selected clip IDs.
+  Set<String> get selectedClipIds => Set<String>.unmodifiable(_selectedClipIds);
+
+  /// Returns whether [clipId] is currently selected.
+  bool isClipSelected(String clipId) => _selectedClipIds.contains(clipId);
+
+  /// Number of selected clips.
+  int get selectedClipCount => _selectedClipIds.length;
 
   TimelineClip? get dragCurrentClip => _dragCurrentClip;
 
@@ -49,17 +63,30 @@ class TimelineController extends ChangeNotifier {
     _scrollOffset = 0.0;
     _playheadPosition = 0.0;
     playheadNotifier.value = 0.0;
-    _selectedClipId = null;
+    _selectedClipIds.clear();
+    _primarySelectedClipId = null;
+    _anchorClipId = null;
     notifyListeners();
   }
 
   void setZoomLevel(double zoom) {
+    if (zoom.isNaN || zoom.isInfinite) return;
     _zoomLevel = zoom.clamp(minZoom, maxZoom);
     notifyListeners();
   }
 
   void setScrollOffset(double offset) {
-    _scrollOffset = offset < 0 ? 0 : offset;
+    if (offset.isNaN || offset.isInfinite) return;
+    _scrollOffset = offset < 0 ? 0.0 : offset;
+    notifyListeners();
+  }
+
+  /// Atomically updates zoom level and scroll offset in a single notification.
+  /// Used for cursor-centred zoom to avoid layout jitter and intermediate frames.
+  void setZoomAndScrollOffset(double zoom, double offset) {
+    if (zoom.isNaN || zoom.isInfinite || offset.isNaN || offset.isInfinite) return;
+    _zoomLevel = zoom.clamp(minZoom, maxZoom);
+    _scrollOffset = offset < 0 ? 0.0 : offset;
     notifyListeners();
   }
 
@@ -70,8 +97,109 @@ class TimelineController extends ChangeNotifier {
     }
   }
 
-  void selectClip(String? clipId) {
-    _selectedClipId = clipId;
+  /// Selects [clipId] with modifier support:
+  /// - default: single selection (replaces existing selection and sets primary/anchor).
+  /// - [toggle]: toggles inclusion of [clipId] in selection (Ctrl+Click).
+  /// - [range]: selects contiguous range of clips between anchor and [clipId] (Shift+Click).
+  /// - [additive]: adds [clipId] to selection without deselecting others.
+  void selectClip(
+    String? clipId, {
+    bool additive = false,
+    bool toggle = false,
+    bool range = false,
+  }) {
+    if (clipId == null) {
+      clearSelection();
+      return;
+    }
+
+    if (range && _anchorClipId != null && _project != null) {
+      // Find anchor clip and target clip
+      TimelineClip? anchorClip;
+      TimelineClip? targetClip;
+      for (final track in _project!.tracks) {
+        for (final clip in track.clips) {
+          if (clip.id == _anchorClipId) anchorClip = clip;
+          if (clip.id == clipId) targetClip = clip;
+        }
+      }
+
+      if (anchorClip != null && targetClip != null) {
+        final double rangeStart = anchorClip.timelineStartTime < targetClip.timelineStartTime
+            ? anchorClip.timelineStartTime
+            : targetClip.timelineStartTime;
+        final double rangeEnd = (anchorClip.timelineStartTime + anchorClip.timelineDuration) >
+                (targetClip.timelineStartTime + targetClip.timelineDuration)
+            ? (anchorClip.timelineStartTime + anchorClip.timelineDuration)
+            : (targetClip.timelineStartTime + targetClip.timelineDuration);
+
+        _selectedClipIds.clear();
+        for (final track in _project!.tracks) {
+          if (track.isLocked) continue;
+          for (final clip in track.clips) {
+            final clipEnd = clip.timelineStartTime + clip.timelineDuration;
+            if (clip.timelineStartTime < rangeEnd && clipEnd > rangeStart) {
+              _selectedClipIds.add(clip.id);
+            }
+          }
+        }
+        _primarySelectedClipId = clipId;
+        notifyListeners();
+        return;
+      }
+    }
+
+    if (toggle) {
+      if (_selectedClipIds.contains(clipId)) {
+        _selectedClipIds.remove(clipId);
+        if (_primarySelectedClipId == clipId) {
+          _primarySelectedClipId = _selectedClipIds.isNotEmpty ? _selectedClipIds.last : null;
+        }
+        if (_anchorClipId == clipId) {
+          _anchorClipId = _primarySelectedClipId;
+        }
+      } else {
+        _selectedClipIds.add(clipId);
+        _primarySelectedClipId = clipId;
+        _anchorClipId = clipId;
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (additive) {
+      _selectedClipIds.add(clipId);
+      _primarySelectedClipId = clipId;
+      _anchorClipId = clipId;
+      notifyListeners();
+      return;
+    }
+
+    // Default single selection
+    _selectedClipIds.clear();
+    _selectedClipIds.add(clipId);
+    _primarySelectedClipId = clipId;
+    _anchorClipId = clipId;
+    notifyListeners();
+  }
+
+  /// Selects all clips on all unlocked tracks in the project (Ctrl+A).
+  void selectAllClips() {
+    if (_project == null) return;
+    _selectedClipIds.clear();
+    for (final track in _project!.tracks) {
+      if (track.isLocked) continue; // Exclude locked tracks
+      for (final clip in track.clips) {
+        _selectedClipIds.add(clip.id);
+      }
+    }
+    if (_selectedClipIds.isNotEmpty) {
+      _primarySelectedClipId = _selectedClipIds.last;
+      _anchorClipId = _selectedClipIds.first;
+    } else {
+      _primarySelectedClipId = null;
+      _anchorClipId = null;
+    }
     notifyListeners();
   }
 
@@ -131,9 +259,46 @@ class TimelineController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Reconciles the selection state against currently existing clips in the project.
+  /// Removes any IDs that no longer exist, and repairs primary and anchor references.
+  void _reconcileSelection() {
+    if (_project == null || _selectedClipIds.isEmpty) {
+      if (_primarySelectedClipId != null || _anchorClipId != null) {
+        _selectedClipIds.clear();
+        _primarySelectedClipId = null;
+        _anchorClipId = null;
+      }
+      return;
+    }
+
+    final validClipIds = <String>{};
+    for (final track in _project!.tracks) {
+      for (final clip in track.clips) {
+        validClipIds.add(clip.id);
+      }
+    }
+
+    _selectedClipIds.retainAll(validClipIds);
+
+    if (_selectedClipIds.isEmpty) {
+      _primarySelectedClipId = null;
+      _anchorClipId = null;
+    } else {
+      if (_primarySelectedClipId == null ||
+          !_selectedClipIds.contains(_primarySelectedClipId)) {
+        _primarySelectedClipId = _selectedClipIds.last;
+      }
+      if (_anchorClipId == null ||
+          !_selectedClipIds.contains(_anchorClipId)) {
+        _anchorClipId = _selectedClipIds.first;
+      }
+    }
+  }
+
   void undo() {
     if (history.canUndo) {
       history.undo();
+      _reconcileSelection();
       notifyListeners();
     }
   }
@@ -141,15 +306,17 @@ class TimelineController extends ChangeNotifier {
   void redo() {
     if (history.canRedo) {
       history.redo();
+      _reconcileSelection();
       notifyListeners();
     }
   }
 
   TimelineClip? getSelectedClip() {
-    if (_project == null || _selectedClipId == null) return null;
+    final id = selectedClipId;
+    if (_project == null || id == null) return null;
     for (var track in _project!.tracks) {
       for (var clip in track.clips) {
-        if (clip.id == _selectedClipId) {
+        if (clip.id == id) {
           return clip;
         }
       }
@@ -158,15 +325,42 @@ class TimelineController extends ChangeNotifier {
   }
 
   TimelineTrack? getTrackForSelectedClip() {
-    if (_project == null || _selectedClipId == null) return null;
+    final id = selectedClipId;
+    if (_project == null || id == null) return null;
     for (var track in _project!.tracks) {
       for (var clip in track.clips) {
-        if (clip.id == _selectedClipId) {
+        if (clip.id == id) {
           return track;
         }
       }
     }
     return null;
+  }
+
+  /// Returns all currently selected clips across all tracks.
+  List<TimelineClip> getSelectedClips() {
+    if (_project == null || _selectedClipIds.isEmpty) return const [];
+    final clips = <TimelineClip>[];
+    for (final track in _project!.tracks) {
+      for (final clip in track.clips) {
+        if (_selectedClipIds.contains(clip.id)) {
+          clips.add(clip);
+        }
+      }
+    }
+    return clips;
+  }
+
+  /// Returns the set of tracks that contain currently selected clips.
+  List<TimelineTrack> getTracksForSelectedClips() {
+    if (_project == null || _selectedClipIds.isEmpty) return const [];
+    final tracks = <TimelineTrack>[];
+    for (final track in _project!.tracks) {
+      if (track.clips.any((c) => _selectedClipIds.contains(c.id))) {
+        tracks.add(track);
+      }
+    }
+    return tracks;
   }
 
   TimelineTrack? getTrackForClip(TimelineClip clip) {
@@ -212,27 +406,129 @@ class TimelineController extends ChangeNotifier {
     }
   }
 
-  void deleteSelectedClip() {
-    final selectedClip = getSelectedClip();
-    final track = getTrackForSelectedClip();
+  /// Deletes all currently selected clips.
+  /// If multiple clips are selected, combines into a [CompositeCommand] for atomic undo/redo.
+  void deleteSelectedClips() {
+    if (_project == null || _selectedClipIds.isEmpty) return;
 
-    if (selectedClip != null && track != null && !track.isLocked) {
-      final command = DeleteClipCommand(track: track, clip: selectedClip);
-      executeCommand(command);
-      clearSelection();
+    final commands = <TimelineCommand>[];
+    for (final track in _project!.tracks) {
+      if (track.isLocked) continue;
+      for (final clip in track.clips) {
+        if (_selectedClipIds.contains(clip.id)) {
+          commands.add(DeleteClipCommand(track: track, clip: clip));
+        }
+      }
+    }
+
+    if (commands.isEmpty) return;
+
+    if (commands.length == 1) {
+      executeCommand(commands.first);
+    } else {
+      executeCommand(
+        CompositeCommand(
+          commands,
+          description: 'Delete ${commands.length} clips',
+        ),
+      );
+    }
+    clearSelection();
+  }
+
+  /// Backward-compatible alias for deleting the selected clip(s).
+  void deleteSelectedClip() {
+    deleteSelectedClips();
+  }
+
+  /// Duplicates all currently selected clips.
+  /// If multiple clips are selected, combines into a [CompositeCommand] for atomic undo/redo,
+  /// and updates selection to the new duplicated clips.
+  void duplicateSelectedClips() {
+    if (_project == null || _selectedClipIds.isEmpty) return;
+
+    final commands = <DuplicateClipCommand>[];
+    for (final track in _project!.tracks) {
+      if (track.isLocked) continue;
+      for (final clip in track.clips) {
+        if (_selectedClipIds.contains(clip.id)) {
+          commands.add(DuplicateClipCommand(track: track, originalClip: clip));
+        }
+      }
+    }
+
+    if (commands.isEmpty) return;
+
+    if (commands.length == 1) {
+      executeCommand(commands.first);
+      selectClip(commands.first.duplicatedClip.id);
+    } else {
+      executeCommand(
+        CompositeCommand(
+          commands,
+          description: 'Duplicate ${commands.length} clips',
+        ),
+      );
+      final newIds = commands.map((c) => c.duplicatedClip.id).toList();
+      _selectedClipIds.clear();
+      _selectedClipIds.addAll(newIds);
+      _primarySelectedClipId = newIds.last;
+      _anchorClipId = newIds.first;
+      notifyListeners();
     }
   }
 
+  /// Backward-compatible alias for duplicating the selected clip(s).
   void duplicateSelectedClip() {
-    final selectedClip = getSelectedClip();
-    final track = getTrackForSelectedClip();
+    duplicateSelectedClips();
+  }
 
-    if (selectedClip != null && track != null && !track.isLocked) {
-      final command = DuplicateClipCommand(
-        track: track,
-        originalClip: selectedClip,
+  /// Moves all selected clips forward or backward along the timeline by [deltaSeconds].
+  /// Clamps the delta so that no selected clip's timelineStartTime becomes negative.
+  /// Groups multiple moves into a [CompositeCommand] for atomic undo/redo.
+  void moveSelectedClips(double deltaSeconds) {
+    if (_project == null || _selectedClipIds.isEmpty || deltaSeconds == 0.0) return;
+
+    final selectedPairs = <MapEntry<TimelineTrack, TimelineClip>>[];
+    for (final track in _project!.tracks) {
+      if (track.isLocked) continue;
+      for (final clip in track.clips) {
+        if (_selectedClipIds.contains(clip.id)) {
+          selectedPairs.add(MapEntry(track, clip));
+        }
+      }
+    }
+
+    if (selectedPairs.isEmpty) return;
+
+    // Constrain delta so no clip starts before 0.0
+    double effectiveDelta = deltaSeconds;
+    for (final pair in selectedPairs) {
+      final clip = pair.value;
+      if (clip.timelineStartTime + effectiveDelta < 0.0) {
+        effectiveDelta = -clip.timelineStartTime;
+      }
+    }
+
+    if (effectiveDelta == 0.0) return;
+
+    final commands = selectedPairs.map((pair) {
+      return MoveClipCommand(
+        track: pair.key,
+        originalClip: pair.value,
+        newTimelineStartTime: pair.value.timelineStartTime + effectiveDelta,
       );
-      executeCommand(command);
+    }).toList();
+
+    if (commands.length == 1) {
+      executeCommand(commands.first);
+    } else {
+      executeCommand(
+        CompositeCommand(
+          commands,
+          description: 'Move ${commands.length} clips',
+        ),
+      );
     }
   }
 
@@ -402,8 +698,13 @@ class TimelineController extends ChangeNotifier {
   /// Deletes [track] from the project.
   void deleteTrack(TimelineTrack track) {
     if (_project == null) return;
-    if (_selectedClipId != null && track.clips.any((c) => c.id == _selectedClipId)) {
-      _selectedClipId = null;
+    final deletedIds = track.clips.map((c) => c.id).toSet();
+    _selectedClipIds.removeAll(deletedIds);
+    if (_primarySelectedClipId != null && deletedIds.contains(_primarySelectedClipId)) {
+      _primarySelectedClipId = _selectedClipIds.isNotEmpty ? _selectedClipIds.last : null;
+    }
+    if (_anchorClipId != null && deletedIds.contains(_anchorClipId)) {
+      _anchorClipId = _selectedClipIds.isNotEmpty ? _selectedClipIds.first : null;
     }
     executeCommand(DeleteTrackCommand(project: _project!, track: track));
   }
@@ -453,8 +754,10 @@ class TimelineController extends ChangeNotifier {
   }
 
   void clearSelection() {
-    if (_selectedClipId != null) {
-      _selectedClipId = null;
+    if (_selectedClipIds.isNotEmpty || _primarySelectedClipId != null || _anchorClipId != null) {
+      _selectedClipIds.clear();
+      _primarySelectedClipId = null;
+      _anchorClipId = null;
       notifyListeners();
     }
   }

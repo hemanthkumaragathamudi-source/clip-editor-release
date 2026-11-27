@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
 import '../models/project_models.dart';
 import '../models/timeline_command.dart';
@@ -66,7 +67,7 @@ class TimelineTrackWidget extends StatelessWidget {
               child: Stack(
                 clipBehavior: Clip.none,
                 children: track.clips.map((clip) {
-                  final isSelected = controller.selectedClipId == clip.id;
+                  final isSelected = controller.isClipSelected(clip.id);
                   final displayClip =
                       (controller.dragCurrentClip != null &&
                           controller.dragCurrentClip!.id == clip.id)
@@ -94,7 +95,15 @@ class TimelineTrackWidget extends StatelessWidget {
                     scrollOffset: controller.scrollOffset,
                     isSelected: isSelected,
                     onTap: () {
-                      controller.selectClip(clip.id);
+                      final bool isCtrl =
+                          HardwareKeyboard.instance.isControlPressed;
+                      final bool isShift =
+                          HardwareKeyboard.instance.isShiftPressed;
+                      controller.selectClip(
+                        clip.id,
+                        toggle: isCtrl,
+                        range: isShift,
+                      );
                     },
                     onDragStart: () {
                       if (isSelected && !track.isLocked) {

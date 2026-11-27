@@ -218,7 +218,7 @@ void main() {
       for (int i = 0; i < 8; i++) {
         await Future.delayed(const Duration(milliseconds: 30));
         primaryPlayer.currentPosition = Duration(
-          milliseconds: (timelineController.playheadPosition * 1000).toInt(),
+          milliseconds: (controller.playbackPosition * 1000).toInt(),
         );
       }
 
@@ -239,7 +239,7 @@ void main() {
       for (int i = 0; i < 10; i++) {
         await Future.delayed(const Duration(milliseconds: 30));
         final offset = (i % 2 == 0) ? 35 : -35;
-        final currentPlayheadMs = (timelineController.playheadPosition * 1000).toInt();
+        final currentPlayheadMs = (controller.playbackPosition * 1000).toInt();
         primaryPlayer.currentPosition = Duration(milliseconds: currentPlayheadMs + offset);
         secondaryPlayer.currentPosition = Duration(milliseconds: currentPlayheadMs);
       }
@@ -254,12 +254,12 @@ void main() {
       primaryPlayer.currentPosition = const Duration(milliseconds: 20);
       controller.play();
       await Future.delayed(const Duration(milliseconds: 40));
-      double lastPos = timelineController.playheadPosition;
+      double lastPos = controller.playbackPosition;
 
       // Position update happens only every 120ms (4 ticks stale)
       for (int i = 0; i < 8; i++) {
         await Future.delayed(const Duration(milliseconds: 30));
-        final currentPos = timelineController.playheadPosition;
+        final currentPos = controller.playbackPosition;
         // Playhead must monotonically advance smoothly without freezing
         expect(currentPos, greaterThan(lastPos));
         lastPos = currentPos;
@@ -274,7 +274,7 @@ void main() {
       await Future.delayed(const Duration(milliseconds: 80));
       controller.pause();
 
-      final pausedPos = timelineController.playheadPosition;
+      final pausedPos = controller.playbackPosition;
       expect(controller.isPlaying, isFalse);
       expect(pausedPos, greaterThan(0.0));
 
@@ -283,7 +283,7 @@ void main() {
       expect(controller.isPlaying, isTrue);
       // Playhead resumes progressing from paused position
       await Future.delayed(const Duration(milliseconds: 80));
-      expect(timelineController.playheadPosition, greaterThan(pausedPos));
+      expect(controller.playbackPosition, greaterThan(pausedPos));
 
       controller.pause();
     });
@@ -293,12 +293,13 @@ void main() {
       await Future.delayed(const Duration(milliseconds: 50));
 
       controller.seek(8.0);
+      expect(controller.playbackPosition, equals(8.0));
       expect(timelineController.playheadPosition, equals(8.0));
       expect(primaryPlayer.seekPositions.last, equals(const Duration(seconds: 8)));
 
       // Resumed playback advances past 8.0s
       await Future.delayed(const Duration(milliseconds: 60));
-      expect(timelineController.playheadPosition, greaterThan(8.0));
+      expect(controller.playbackPosition, greaterThan(8.0));
 
       controller.pause();
     });
@@ -345,7 +346,7 @@ void main() {
       // Wait for playhead to cross 2.0s boundary into Clip 2 (speed: 1.5)
       await Future.delayed(const Duration(milliseconds: 180));
 
-      expect(timelineController.playheadPosition, greaterThan(2.0));
+      expect(controller.playbackPosition, greaterThan(2.0));
       expect(primaryPlayer.playbackRate, equals(1.5));
 
       controller.pause();
@@ -421,7 +422,7 @@ void main() {
       for (int i = 0; i < 6; i++) {
         await Future.delayed(const Duration(milliseconds: 30));
         audioPlayerA.currentPosition = Duration(
-          milliseconds: (timelineController.playheadPosition * 1000).toInt() + 20,
+          milliseconds: (controller.playbackPosition * 1000).toInt() + 20,
         );
       }
 
@@ -442,7 +443,7 @@ void main() {
       for (int i = 0; i < 22; i++) {
         await Future.delayed(const Duration(milliseconds: 30));
         primaryPlayer.currentPosition = Duration(
-          milliseconds: (timelineController.playheadPosition * 1000).toInt(),
+          milliseconds: (controller.playbackPosition * 1000).toInt(),
         );
       }
 
@@ -460,7 +461,7 @@ void main() {
       for (int i = 0; i < 5; i++) {
         await Future.delayed(const Duration(milliseconds: 30));
         audioPlayerA.currentPosition = Duration(
-          milliseconds: (timelineController.playheadPosition * 1000).toInt() - 150,
+          milliseconds: (controller.playbackPosition * 1000).toInt() - 150,
         );
       }
 
@@ -476,7 +477,7 @@ void main() {
 
       // Moderate drift triggering rate nudge
       audioPlayerA.currentPosition = Duration(
-        milliseconds: (timelineController.playheadPosition * 1000).toInt() - 120,
+        milliseconds: (controller.playbackPosition * 1000).toInt() - 120,
       );
       await Future.delayed(const Duration(milliseconds: 300));
 
@@ -484,7 +485,7 @@ void main() {
       for (int i = 0; i < 12; i++) {
         await Future.delayed(const Duration(milliseconds: 30));
         audioPlayerA.currentPosition = Duration(
-          milliseconds: (timelineController.playheadPosition * 1000).toInt(),
+          milliseconds: (controller.playbackPosition * 1000).toInt(),
         );
       }
 
@@ -501,10 +502,10 @@ void main() {
       for (int i = 0; i < 10; i++) {
         await Future.delayed(const Duration(milliseconds: 30));
         audioPlayerA.currentPosition = Duration(
-          milliseconds: (timelineController.playheadPosition * 1000).toInt() - 140,
+          milliseconds: (controller.playbackPosition * 1000).toInt() - 140,
         );
         audioPlayerB.currentPosition = Duration(
-          milliseconds: (timelineController.playheadPosition * 1000).toInt(),
+          milliseconds: (controller.playbackPosition * 1000).toInt(),
         );
       }
 
@@ -538,10 +539,10 @@ void main() {
       for (int i = 0; i < 8; i++) {
         await Future.delayed(const Duration(milliseconds: 30));
         secondaryPlayer.currentPosition = Duration(
-          milliseconds: (timelineController.playheadPosition * 1000).toInt() - 140,
+          milliseconds: (controller.playbackPosition * 1000).toInt() - 140,
         );
         primaryPlayer.currentPosition = Duration(
-          milliseconds: (timelineController.playheadPosition * 1000).toInt(),
+          milliseconds: (controller.playbackPosition * 1000).toInt(),
         );
       }
 

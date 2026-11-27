@@ -6,6 +6,7 @@ import 'package:clip_editor/editor/controllers/timeline_playback_controller.dart
 import 'package:clip_editor/editor/models/project_models.dart';
 import 'package:clip_editor/editor/screens/video_editor_screen.dart';
 import 'package:clip_editor/editor/services/project_storage_service.dart';
+import 'package:clip_editor/editor/theme/editor_theme.dart';
 import 'package:clip_editor/editor/widgets/interactive_timeline.dart';
 import 'package:clip_editor/editor/widgets/timeline_ruler.dart';
 import 'package:clip_editor/services/media_player_service.dart';
@@ -250,7 +251,7 @@ void main() {
       timelineController.dispose();
     });
 
-    testWidgets('1. TimelineRuler includes 100px header offset matching track headers', (tester) async {
+    testWidgets('1. TimelineRuler includes header offset matching track headers', (tester) async {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -263,7 +264,7 @@ void main() {
       final headerCorner = find.text('TRACKS');
       expect(headerCorner, findsOneWidget);
 
-      // The corner container must have width 100
+      // The corner container must have width matching trackHeaderWidth
       final cornerRender = tester.renderObject(headerCorner);
       expect(cornerRender, isNotNull);
 
@@ -271,9 +272,9 @@ void main() {
       final rulerFinder = find.byType(TimelineRuler);
       expect(rulerFinder, findsOneWidget);
 
-      // Verify the ruler starts at exactly x = 100
+      // Verify the ruler starts at exactly x = trackHeaderWidth
       final rulerTopLeft = tester.getTopLeft(rulerFinder);
-      expect(rulerTopLeft.dx, equals(100.0));
+      expect(rulerTopLeft.dx, equals(TimelineTheme.trackHeaderWidth));
     });
 
     testWidgets('2. Tapping on TimelineRuler seeks playhead to exact time', (tester) async {
@@ -292,9 +293,9 @@ void main() {
       final rulerFinder = find.byType(TimelineRuler);
       expect(rulerFinder, findsOneWidget);
 
-      // Ruler starts at x = 100. At zoom 1.0 (pixelsPerSecond = 100),
-      // tapping at screen x = 300 means local dx = 200 => time = 2.0s
-      await tester.tapAt(const Offset(300, 15));
+      // Ruler starts at trackHeaderWidth. At zoom 1.0 (pixelsPerSecond = 100),
+      // tapping at screen x = trackHeaderWidth + 200 means local dx = 200 => time = 2.0s
+      await tester.tapAt(Offset(TimelineTheme.trackHeaderWidth + 200, 15));
       await tester.pumpAndSettle();
 
       expect(timelineController.playheadPosition, closeTo(2.0, 0.05));
@@ -313,13 +314,13 @@ void main() {
         ),
       );
 
-      // Tap on ruler at screen x = 200 (local dx = 100 => 1.0s)
-      await tester.tapAt(const Offset(200, 15));
+      // Tap on ruler at screen x = trackHeaderWidth + 100 (local dx = 100 => 1.0s)
+      await tester.tapAt(Offset(TimelineTheme.trackHeaderWidth + 100, 15));
       await tester.pumpAndSettle();
       expect(timelineController.playheadPosition, closeTo(1.0, 0.05));
 
-      // Drag on ruler from screen x = 200 to screen x = 400 (scrubs playhead forward)
-      await tester.dragFrom(const Offset(200, 15), const Offset(200, 0));
+      // Drag on ruler from screen x = trackHeaderWidth + 100 to + 300 (scrubs playhead forward)
+      await tester.dragFrom(Offset(TimelineTheme.trackHeaderWidth + 100, 15), const Offset(200, 0));
       await tester.pumpAndSettle();
       expect(timelineController.playheadPosition, greaterThan(2.5));
     });

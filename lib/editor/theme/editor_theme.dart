@@ -71,3 +71,23 @@ class EditorTheme {
     );
   }
 }
+
+/// Centralized layout and dimension tokens for the timeline editor.
+class TimelineTheme {
+  TimelineTheme._();
+
+  /// Standard track header width across ruler, tracks, and playhead.
+  static const double trackHeaderWidth = 130.0;
+
+  /// Default base horizontal scale (unzoomed pixels per second).
+  static const double defaultPixelsPerSecond = 100.0;
+
+  /// Default vertical height for each timeline track.
+  static const double trackHeight = 60.0;
+
+  /// Vertical height of the timeline ruler.
+  static const double rulerHeight = 30.0;
+
+  /// Height of the persistent horizontal scrollbar.
+  static const double scrollbarHeight = 14.0;
+}
