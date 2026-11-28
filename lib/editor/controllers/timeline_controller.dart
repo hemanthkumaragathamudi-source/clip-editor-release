@@ -788,6 +788,51 @@ class TimelineController extends ChangeNotifier {
     }
   }
 
+  /// Snaps a playhead time to clip boundaries, timeline start (0.0), and total timeline duration.
+  /// When snapping is disabled, returns [time] unchanged.
+  double snapPlayhead(
+    double time, {
+    double thresholdPixels = 10.0,
+    double pixelsPerSecond = 100.0,
+  }) {
+    if (_project == null || !_isSnappingEnabled) return time;
+
+    final double effectivePps =
+        (pixelsPerSecond > 0 ? pixelsPerSecond : 100.0) * zoomLevel;
+    final double thresholdSeconds =
+        effectivePps > 0 ? (thresholdPixels / effectivePps) : 0.1;
+
+    double? closestSnap;
+    double minDistance = double.infinity;
+
+    void checkSnap(double target) {
+      final double distance = (time - target).abs();
+      if (distance <= thresholdSeconds && distance < minDistance) {
+        minDistance = distance;
+        closestSnap = target;
+      }
+    }
+
+    // 1. Snap to start of timeline
+    checkSnap(0.0);
+
+    // 2. Snap to end of timeline
+    final maxDuration = totalTimelineDuration;
+    if (maxDuration > 0.0) {
+      checkSnap(maxDuration);
+    }
+
+    // 3. Snap to clip boundaries across all tracks
+    for (final track in _project!.tracks) {
+      for (final clip in track.clips) {
+        checkSnap(clip.timelineStartTime);
+        checkSnap(clip.timelineStartTime + clip.timelineDuration);
+      }
+    }
+
+    return closestSnap ?? time;
+  }
+
   double snapToPlayheadOrClips(double time, {double thresholdPixels = 10.0}) {
     if (_project == null || !_isSnappingEnabled) return time;
 

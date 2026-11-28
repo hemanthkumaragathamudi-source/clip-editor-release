@@ -902,6 +902,9 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                   child: InteractiveTimeline(
                     controller: _timelineController,
                     playbackController: _playbackController,
+                    onInteraction: () {
+                      _editorFocusNode.requestFocus();
+                    },
                   ),
                 ),
               ),

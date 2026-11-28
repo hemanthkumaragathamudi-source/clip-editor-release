@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -51,11 +52,13 @@ class DesktopTimelineScrollPhysics extends ClampingScrollPhysics {
 class InteractiveTimeline extends StatefulWidget {
   final TimelineController controller;
   final TimelinePlaybackController? playbackController;
+  final VoidCallback? onInteraction;
 
   const InteractiveTimeline({
     super.key,
     required this.controller,
     this.playbackController,
+    this.onInteraction,
   });
 
   @override
@@ -71,6 +74,17 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
   DateTime _lastManualInteractionTime = DateTime.fromMillisecondsSinceEpoch(0);
   bool _isScrollbarDragging = false;
   bool _didManualNavigate = false;
+  bool _isPlayheadDragging = false;
+  bool _isRulerScrubbing = false;
+  Timer? _edgeScrollTimer;
+  double _edgeScrollVelocity = 0.0;
+
+  @visibleForTesting
+  bool get isPlayheadDragging => _isPlayheadDragging;
+
+  @visibleForTesting
+  bool get isEdgeScrolling =>
+      _edgeScrollTimer != null && _edgeScrollTimer!.isActive;
 
   @override
   void initState() {
@@ -92,7 +106,9 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
 
   @override
   void dispose() {
+    _stopEdgeScroll();
     _isScrollbarDragging = false;
+    _isPlayheadDragging = false;
     widget.playbackController?.playbackPositionNotifier
         .removeListener(_onPlaybackPositionChanged);
     super.dispose();
@@ -108,8 +124,10 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
 
   void _handlePlaybackAutoScroll(double playbackPos) {
     if (!mounted) return;
-    // 1. Gesture arbitration: do not auto-scroll while user is actively panning, zooming, or dragging scrollbar
-    if (_panZoomMode != _PanZoomGestureMode.undetermined || _isScrollbarDragging) {
+    // 1. Gesture arbitration: do not auto-scroll while user is actively panning, zooming, dragging scrollbar, or dragging playhead
+    if (_panZoomMode != _PanZoomGestureMode.undetermined ||
+        _isScrollbarDragging ||
+        _isPlayheadDragging) {
       _lastManualInteractionTime = DateTime.now();
       return;
     }
@@ -182,6 +200,139 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
     final double contentWidth =
         totalDuration * TimelineTheme.defaultPixelsPerSecond * zoom;
     return math.max(0.0, contentWidth - _viewportWidth);
+  }
+
+  void _handlePlayheadDragStart() {
+    widget.onInteraction?.call();
+    if (widget.playbackController?.isPlaying == true) {
+      widget.playbackController?.pause();
+    }
+    _isPlayheadDragging = true;
+    _didManualNavigate = true;
+    _lastManualInteractionTime = DateTime.now();
+  }
+
+  void _handleRulerScrubStart() {
+    if (_isPlayheadDragging) return;
+    _isRulerScrubbing = true;
+    _handlePlayheadDragStart();
+  }
+
+  void _handleRulerScrubEnd() {
+    if (_isRulerScrubbing) {
+      _isRulerScrubbing = false;
+      _handlePlayheadDragEnd();
+    }
+  }
+
+  void _handlePlayheadDragUpdate(double rawPosition, double pixelsPerSecond) {
+    _lastManualInteractionTime = DateTime.now();
+    _didManualNavigate = true;
+    final maxDuration = widget.controller.totalTimelineDuration;
+    final clampedRaw = maxDuration > 0
+        ? rawPosition.clamp(0.0, maxDuration)
+        : (rawPosition < 0 ? 0.0 : rawPosition);
+
+    final double targetTime;
+    if (widget.controller.isSnappingEnabled) {
+      targetTime = widget.controller.snapPlayhead(
+        clampedRaw,
+        pixelsPerSecond: pixelsPerSecond,
+      );
+    } else {
+      targetTime = clampedRaw;
+    }
+
+    final clampedTime = maxDuration > 0
+        ? targetTime.clamp(0.0, maxDuration)
+        : (targetTime < 0 ? 0.0 : targetTime);
+
+    widget.controller.setPlayheadPosition(clampedTime);
+
+    // Edge panning calculation
+    final double effectivePixels = pixelsPerSecond * widget.controller.zoomLevel;
+    final double screenX =
+        (clampedTime * effectivePixels) - widget.controller.scrollOffset;
+    _checkEdgeScroll(screenX, pixelsPerSecond);
+  }
+
+  void _handlePlayheadDragEnd() {
+    _isPlayheadDragging = false;
+    _didManualNavigate = true;
+    _lastManualInteractionTime = DateTime.now();
+    _stopEdgeScroll();
+    widget.playbackController?.flushPendingScrubSeek();
+  }
+
+  void _checkEdgeScroll(double screenX, double pixelsPerSecond) {
+    if (_viewportWidth <= 0) return;
+
+    const double kEdgeZone = 40.0;
+    const double kMinSpeed = 80.0; // px/sec
+    const double kMaxSpeed = 500.0; // px/sec
+
+    final double maxScroll =
+        _calculateMaxScrollOffset(widget.controller.zoomLevel);
+
+    if (screenX < kEdgeZone && widget.controller.scrollOffset > 0) {
+      final double intensity =
+          ((kEdgeZone - screenX) / kEdgeZone).clamp(0.0, 1.0);
+      _edgeScrollVelocity =
+          -(kMinSpeed + (kMaxSpeed - kMinSpeed) * intensity);
+      _startEdgeScrollIfNeeded(pixelsPerSecond);
+    } else if (screenX > _viewportWidth - kEdgeZone &&
+        widget.controller.scrollOffset < maxScroll) {
+      final double intensity =
+          ((screenX - (_viewportWidth - kEdgeZone)) / kEdgeZone)
+              .clamp(0.0, 1.0);
+      _edgeScrollVelocity =
+          kMinSpeed + (kMaxSpeed - kMinSpeed) * intensity;
+      _startEdgeScrollIfNeeded(pixelsPerSecond);
+    } else {
+      _stopEdgeScroll();
+    }
+  }
+
+  void _startEdgeScrollIfNeeded(double pixelsPerSecond) {
+    if (_edgeScrollTimer != null && _edgeScrollTimer!.isActive) return;
+
+    _edgeScrollTimer =
+        Timer.periodic(const Duration(milliseconds: 16), (timer) {
+      if (!mounted || !_isPlayheadDragging || _edgeScrollVelocity == 0.0) {
+        _stopEdgeScroll();
+        return;
+      }
+      final double maxScroll =
+          _calculateMaxScrollOffset(widget.controller.zoomLevel);
+      final double step = _edgeScrollVelocity * 0.016;
+      final double targetOffset =
+          (widget.controller.scrollOffset + step).clamp(0.0, maxScroll);
+
+      if (targetOffset != widget.controller.scrollOffset) {
+        widget.controller.setScrollOffset(targetOffset);
+
+        final double effectivePixels =
+            pixelsPerSecond * widget.controller.zoomLevel;
+        if (effectivePixels > 0) {
+          final double playheadDelta = step / effectivePixels;
+          final double maxDuration =
+              widget.controller.totalTimelineDuration;
+          final double currentPos = widget.controller.playheadPosition;
+          final double newPlayhead = maxDuration > 0
+              ? (currentPos + playheadDelta).clamp(0.0, maxDuration)
+              : (currentPos + playheadDelta).clamp(0.0, double.infinity);
+          widget.controller.setPlayheadPosition(newPlayhead);
+        }
+      } else {
+        _stopEdgeScroll();
+      }
+    });
+  }
+
+  void _stopEdgeScroll() {
+    _edgeScrollTimer?.cancel();
+    _edgeScrollTimer = null;
+    _edgeScrollVelocity = 0.0;
   }
 
   void _handlePointerPanZoomStart(PointerPanZoomStartEvent event) {
@@ -416,11 +567,16 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
                                 scrollOffset: widget.controller.scrollOffset,
                                 pixelsPerSecond: pixelsPerSecond,
                                 onSeek: (time) {
-                                  widget.controller.setPlayheadPosition(time);
+                                  if (_isPlayheadDragging) return;
+                                  _handlePlayheadDragStart();
+                                  _handlePlayheadDragUpdate(time, pixelsPerSecond);
+                                  _handlePlayheadDragEnd();
                                 },
+                                onScrubStart: _handleRulerScrubStart,
                                 onScrub: (time) {
-                                  widget.controller.setPlayheadPosition(time);
+                                  _handlePlayheadDragUpdate(time, pixelsPerSecond);
                                 },
+                                onScrubEnd: _handleRulerScrubEnd,
                               ),
                             ),
                           ),
@@ -831,10 +987,17 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
                               pixelsPerSecond: pixelsPerSecond,
                               zoomLevel: widget.controller.zoomLevel,
                               scrollOffset: widget.controller.scrollOffset,
+                              enableHandleGestures: false,
+                              isDragging: _isPlayheadDragging,
+                              onDragStart: _handlePlayheadDragStart,
                               onDragUpdate: (newPosition) {
-                                widget.controller
-                                    .setPlayheadPosition(newPosition);
+                                _handlePlayheadDragUpdate(
+                                  newPosition,
+                                  pixelsPerSecond,
+                                );
                               },
+                              onDragEnd: _handlePlayheadDragEnd,
+                              onDragCancel: _handlePlayheadDragEnd,
                             );
                           },
                         ),

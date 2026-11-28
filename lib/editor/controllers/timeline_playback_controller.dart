@@ -289,6 +289,9 @@ class TimelinePlaybackController extends ChangeNotifier {
     _syncWithTimeline(clampedPos, forceSeek: true);
   }
 
+  /// Immediately flushes any debounced scrub seek pending dispatch.
+  void flushPendingScrubSeek() => _flushPendingScrubSeek();
+
   void _flushPendingScrubSeek() {
     _scrubDebounceTimer?.cancel();
     if (_pendingScrubTimelinePos != null) {

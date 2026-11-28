@@ -6,6 +6,8 @@ class TimelineRuler extends StatelessWidget {
   final double pixelsPerSecond;
   final ValueChanged<double>? onSeek;
   final ValueChanged<double>? onScrub;
+  final VoidCallback? onScrubStart;
+  final VoidCallback? onScrubEnd;
 
   const TimelineRuler({
     super.key,
@@ -14,46 +16,67 @@ class TimelineRuler extends StatelessWidget {
     required this.pixelsPerSecond,
     this.onSeek,
     this.onScrub,
+    this.onScrubStart,
+    this.onScrubEnd,
   });
 
   @override
   Widget build(BuildContext context) {
     final double effectivePixels = pixelsPerSecond * zoomLevel;
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: (details) {
-        if (effectivePixels > 0) {
-          final double time =
-              ((details.localPosition.dx + scrollOffset) / effectivePixels)
-                  .clamp(0.0, double.infinity);
-          onSeek?.call(time);
-        }
-      },
-      onPanStart: (details) {
-        if (effectivePixels > 0) {
-          final double time =
-              ((details.localPosition.dx + scrollOffset) / effectivePixels)
-                  .clamp(0.0, double.infinity);
-          onScrub?.call(time);
-        }
-      },
-      onPanUpdate: (details) {
-        if (effectivePixels > 0) {
-          final double time =
-              ((details.localPosition.dx + scrollOffset) / effectivePixels)
-                  .clamp(0.0, double.infinity);
-          onScrub?.call(time);
-        }
-      },
-      child: Container(
-        height: 30,
-        color: Colors.grey[850],
-        child: CustomPaint(
-          painter: RulerPainter(
-            zoomLevel: zoomLevel,
-            scrollOffset: scrollOffset,
-            pixelsPerSecond: pixelsPerSecond,
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onPanDown: (details) {
+          onScrubStart?.call();
+          if (effectivePixels > 0) {
+            final double time =
+                ((details.localPosition.dx + scrollOffset) / effectivePixels)
+                    .clamp(0.0, double.infinity);
+            onScrub?.call(time);
+          }
+        },
+        onTapDown: (details) {
+          if (effectivePixels > 0) {
+            final double time =
+                ((details.localPosition.dx + scrollOffset) / effectivePixels)
+                    .clamp(0.0, double.infinity);
+            onSeek?.call(time);
+          }
+        },
+        onPanStart: (details) {
+          if (effectivePixels > 0) {
+            onScrubStart?.call();
+            final double time =
+                ((details.localPosition.dx + scrollOffset) / effectivePixels)
+                    .clamp(0.0, double.infinity);
+            onScrub?.call(time);
+          }
+        },
+        onPanUpdate: (details) {
+          if (effectivePixels > 0) {
+            final double time =
+                ((details.localPosition.dx + scrollOffset) / effectivePixels)
+                    .clamp(0.0, double.infinity);
+            onScrub?.call(time);
+          }
+        },
+        onPanEnd: (_) {
+          onScrubEnd?.call();
+        },
+        onPanCancel: () {
+          onScrubEnd?.call();
+        },
+        child: Container(
+          height: 30,
+          color: Colors.grey[850],
+          child: CustomPaint(
+            painter: RulerPainter(
+              zoomLevel: zoomLevel,
+              scrollOffset: scrollOffset,
+              pixelsPerSecond: pixelsPerSecond,
+            ),
           ),
         ),
       ),
