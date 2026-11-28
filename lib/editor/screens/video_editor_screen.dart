@@ -51,11 +51,14 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   late final TimelinePlaybackController _playbackController;
   late final ProjectStorageService _projectStorageService;
   late final BackendService _backendService;
+  final FocusNode _editorFocusNode = FocusNode(debugLabel: 'EditorRootFocus');
   final PrimaryPlayerDisposalCoordinator _primaryDisposalCoordinator =
       PrimaryPlayerDisposalCoordinator();
 
   EditorProject? get _currentProject => _timelineController.project;
 
+  @visibleForTesting
+  FocusNode get editorFocusNode => _editorFocusNode;
   @visibleForTesting
   TimelinePlaybackController get playbackController => _playbackController;
   @visibleForTesting
@@ -90,6 +93,11 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     _timelineController.addListener(_onTimelineStateChanged);
 
     _initBackend();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _editorFocusNode.requestFocus();
+      }
+    });
   }
 
   Future<void> _initBackend() async {
@@ -113,6 +121,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
 
   @override
   void dispose() {
+    _editorFocusNode.dispose();
     _playbackController.removeListener(_onPlaybackStateChanged);
     _timelineController.removeListener(_onTimelineStateChanged);
     _primaryDisposalCoordinator.coordinatePrimaryDisposal(
@@ -149,6 +158,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   }
 
   void _togglePlayback() {
+    _editorFocusNode.requestFocus();
     _playbackController.togglePlayPause();
   }
 
@@ -762,6 +772,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
         },
       },
       child: Focus(
+        focusNode: _editorFocusNode,
         autofocus: true,
         child: Theme(
           data: EditorTheme.darkTheme,
@@ -1259,12 +1270,18 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     final project = _currentProject;
     // If no project or no media assets at all
     if (project == null || project.mediaAssets.isEmpty) {
-      return Container(
-        color: Colors.black87,
-        child: const Center(
-          child: Text(
-            'No media selected',
-            style: TextStyle(color: Colors.white),
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          _editorFocusNode.requestFocus();
+        },
+        child: Container(
+          color: Colors.black87,
+          child: const Center(
+            child: Text(
+              'No media selected',
+              style: TextStyle(color: Colors.white),
+            ),
           ),
         ),
       );
@@ -1277,10 +1294,16 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
         : (16 / 9);
 
     return RepaintBoundary(
-      child: Container(
-        color: Colors.black,
-        child: Center(
-          child: AspectRatio(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          _editorFocusNode.requestFocus();
+          _togglePlayback();
+        },
+        child: Container(
+          color: Colors.black,
+          child: Center(
+            child: AspectRatio(
             aspectRatio: aspectRatio,
             child: LayoutBuilder(
               builder: (context, constraints) {
@@ -1556,6 +1579,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
           ),
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 }

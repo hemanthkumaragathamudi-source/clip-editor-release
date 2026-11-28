@@ -542,6 +542,8 @@ class TimelinePlaybackController extends ChangeNotifier {
 
         if (_isPlaying) {
           mediaPlayerService.play();
+        } else {
+          mediaPlayerService.pause();
         }
       }
     } else {
@@ -823,6 +825,8 @@ class TimelinePlaybackController extends ChangeNotifier {
 
     _flushPendingScrubSeek();
     _isPlaying = true;
+    _isSeeking = false;
+    _targetSeekMs = null;
     _isStartingUp = (mediaPlayerService.position == Duration.zero);
     _playbackStartTime = DateTime.now();
     _filteredDriftSeconds = 0.0;
@@ -904,9 +908,15 @@ class TimelinePlaybackController extends ChangeNotifier {
 
   void _performSeek(MediaPlayerService player, int seekMs) {
     ++_seekSequence;
-    _isSeeking = true;
-    _targetSeekMs = seekMs;
-    _seekInitiatedTime = DateTime.now();
+    if (_isPlaying) {
+      _isSeeking = true;
+      _targetSeekMs = seekMs;
+      _seekInitiatedTime = DateTime.now();
+    } else {
+      _isSeeking = false;
+      _targetSeekMs = null;
+      _seekInitiatedTime = null;
+    }
     player.seek(Duration(milliseconds: seekMs));
   }
 

@@ -32,7 +32,7 @@ class NativeMediaPlayerService implements MediaPlayerService {
 
   @override
   void open(String path) {
-    player.open(Media(path));
+    player.open(Media(path), play: false);
     if (_initialized) {
       player.setVolume(_volume * 100.0);
       player.setRate(_playbackRate);
@@ -42,7 +42,10 @@ class NativeMediaPlayerService implements MediaPlayerService {
   @override
   Widget buildVideoWidget() {
     if (controller != null) {
-      return Video(controller: controller!);
+      return Video(
+        controller: controller!,
+        controls: NoVideoControls,
+      );
     }
     return const SizedBox.shrink();
   }

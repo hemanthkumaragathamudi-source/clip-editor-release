@@ -95,26 +95,50 @@ void main() {
     WidgetTester tester,
   ) async {
     final mockMediaPlayerService = MockMediaPlayerService();
+    final project = EditorProject(
+      id: 'p-test',
+      name: 'Test Project',
+      mediaAssets: [
+        MediaAsset(id: 'a1', path: 'video.mp4', type: 'video', durationSeconds: 10.0),
+      ],
+      tracks: [
+        TimelineTrack(
+          id: 't1',
+          type: 'video',
+          clips: [
+            TimelineClip(
+              id: 'c1',
+              mediaAssetId: 'a1',
+              timelineStartTime: 0.0,
+              sourceDuration: 10.0,
+            ),
+          ],
+        ),
+      ],
+    );
 
     await tester.pumpWidget(
       MaterialApp(
-        home: VideoEditorScreen(mediaPlayerService: mockMediaPlayerService),
+        home: VideoEditorScreen(
+          mediaPlayerService: mockMediaPlayerService,
+          initialProject: project,
+        ),
       ),
     );
 
     // Initial state: playhead at 0.00s
-    expect(find.textContaining('0.00s / 0.00s'), findsOneWidget);
+    expect(find.textContaining('0.00s / 10.00s'), findsOneWidget);
 
     // Test Frame Navigation Right (LogicalKeyboardKey.arrowRight)
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pumpAndSettle();
     // 1 frame at 30fps = 0.03s
-    expect(find.textContaining('0.03s / 0.00s'), findsOneWidget);
+    expect(find.textContaining('0.03s / 10.00s'), findsOneWidget);
 
     // Test Frame Navigation Left (LogicalKeyboardKey.arrowLeft)
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
     await tester.pumpAndSettle();
-    expect(find.textContaining('0.00s / 0.00s'), findsOneWidget);
+    expect(find.textContaining('0.00s / 10.00s'), findsOneWidget);
 
     // Test Spacebar toggles playback (when not typing)
     await tester.sendKeyEvent(LogicalKeyboardKey.space);

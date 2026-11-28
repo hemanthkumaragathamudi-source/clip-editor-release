@@ -226,7 +226,7 @@ void main() {
 
       // Should have clamped to 11.0 and paused
       expect(playbackController.isPlaying, isFalse);
-      expect(timelineController.playheadPosition, 11.0);
+      expect(playbackController.playbackPositionListenable.value, 11.0);
     });
 
     test('7. Play at timeline end wraps to beginning', () {
@@ -236,7 +236,7 @@ void main() {
       playbackController.play();
       expect(playbackController.isPlaying, isTrue);
       // Playhead should have wrapped to 0.0
-      expect(timelineController.playheadPosition, 0.0);
+      expect(playbackController.playbackPositionListenable.value, 0.0);
       expect(playbackController.activeClip?.id, 'c1');
       playbackController.pause();
     });
