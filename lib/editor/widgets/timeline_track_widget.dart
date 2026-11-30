@@ -6,6 +6,7 @@ import '../models/timeline_command.dart';
 import '../controllers/timeline_controller.dart';
 import '../controllers/timeline_playback_controller.dart';
 import '../services/audio_waveform_service.dart';
+import '../services/video_thumbnail_service.dart';
 import 'timeline_clip_widget.dart';
 
 class TimelineTrackWidget extends StatelessWidget {
@@ -15,6 +16,7 @@ class TimelineTrackWidget extends StatelessWidget {
   final double pixelsPerSecond;
   final void Function(double screenX)? onEdgeScrollCheck;
   final VoidCallback? onEdgeScrollStop;
+  final VideoThumbnailService? thumbnailService;
 
   const TimelineTrackWidget({
     super.key,
@@ -24,6 +26,7 @@ class TimelineTrackWidget extends StatelessWidget {
     required this.pixelsPerSecond,
     this.onEdgeScrollCheck,
     this.onEdgeScrollStop,
+    this.thumbnailService,
   });
 
   @override
@@ -105,12 +108,16 @@ class TimelineTrackWidget extends StatelessWidget {
                   return TimelineClipWidget(
                     clip: displayClip,
                     trackType: track.type,
+                    mediaAssetPath: asset?.path,
+                    mediaAssetId: asset?.id ?? clip.mediaAssetId,
+                    isAssetMissing: asset?.isMissing ?? (asset == null),
                     waveformPeaks: peaks,
                     assetTotalDuration: asset?.durationSeconds ?? 0.0,
                     pixelsPerSecond: pixelsPerSecond,
                     zoomLevel: controller.zoomLevel,
                     scrollOffset: controller.scrollOffset,
                     isSelected: isSelected,
+                    thumbnailService: thumbnailService,
                     onTap: () {
                       final bool isCtrl =
                           HardwareKeyboard.instance.isControlPressed;

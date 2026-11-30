@@ -1,16 +1,22 @@
 import 'package:flutter/material.dart';
 import '../models/project_models.dart';
+import '../services/video_thumbnail_service.dart';
 import 'audio_waveform_painter.dart';
+import 'video_filmstrip_widget.dart';
 
 class TimelineClipWidget extends StatefulWidget {
   final TimelineClip clip;
   final String trackType;
+  final String? mediaAssetPath;
+  final String? mediaAssetId;
+  final bool isAssetMissing;
   final List<double>? waveformPeaks;
   final double assetTotalDuration;
   final double pixelsPerSecond;
   final double zoomLevel;
   final double scrollOffset;
   final bool isSelected;
+  final VideoThumbnailService? thumbnailService;
   final VoidCallback onTap;
   final ValueChanged<double> onDragMove;
   final ValueChanged<double> onTrimStart;
@@ -29,12 +35,16 @@ class TimelineClipWidget extends StatefulWidget {
     super.key,
     required this.clip,
     this.trackType = 'video',
+    this.mediaAssetPath,
+    this.mediaAssetId,
+    this.isAssetMissing = false,
     this.waveformPeaks,
     this.assetTotalDuration = 0.0,
     required this.pixelsPerSecond,
     required this.zoomLevel,
     required this.scrollOffset,
     required this.isSelected,
+    this.thumbnailService,
     required this.onTap,
     required this.onDragMove,
     required this.onTrimStart,
@@ -191,7 +201,43 @@ class _TimelineClipWidgetState extends State<TimelineClipWidget> {
                   ),
                   child: Stack(
                     children: [
-                      if (widget.waveformPeaks != null && widget.waveformPeaks!.isNotEmpty)
+                      // Video Filmstrip: Video clips with available source file
+                      if (widget.trackType == 'video' &&
+                          widget.mediaAssetPath != null &&
+                          !widget.isAssetMissing)
+                        Positioned.fill(
+                          child: VideoFilmstripWidget(
+                            filePath: widget.mediaAssetPath!,
+                            mediaAssetId: widget.mediaAssetId ?? widget.clip.mediaAssetId,
+                            sourceStartTime: widget.clip.sourceStartTime,
+                            sourceDuration: widget.clip.sourceDuration,
+                            timelineDuration: widget.clip.timelineDuration,
+                            pixelsPerSecond: widget.pixelsPerSecond,
+                            zoomLevel: widget.zoomLevel,
+                            playbackSpeed: widget.clip.playbackSpeed,
+                            thumbnailService: widget.thumbnailService,
+                          ),
+                        )
+                      // Audio Waveform: Audio clips with peaks
+                      else if (widget.trackType == 'audio' &&
+                          widget.waveformPeaks != null &&
+                          widget.waveformPeaks!.isNotEmpty)
+                        Positioned.fill(
+                          child: CustomPaint(
+                            painter: AudioWaveformPainter(
+                              peaks: widget.waveformPeaks!,
+                              sourceStartTime: widget.clip.sourceStartTime,
+                              sourceDuration: widget.clip.sourceDuration,
+                              totalAssetDuration: widget.assetTotalDuration > 0
+                                  ? widget.assetTotalDuration
+                                  : widget.clip.sourceDuration,
+                              waveColor: Colors.white.withAlpha(120),
+                            ),
+                          ),
+                        )
+                      // Waveform fallback if peaks exist on other tracks
+                      else if (widget.waveformPeaks != null &&
+                          widget.waveformPeaks!.isNotEmpty)
                         Positioned.fill(
                           child: CustomPaint(
                             painter: AudioWaveformPainter(

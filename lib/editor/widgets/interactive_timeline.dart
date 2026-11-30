@@ -11,6 +11,7 @@ import 'timeline_track_widget.dart';
 import 'timeline_playhead.dart';
 import 'timeline_playback_indicator.dart';
 import 'timeline_horizontal_scrollbar.dart';
+import '../services/video_thumbnail_service.dart';
 
 enum _PanZoomGestureMode {
   undetermined,
@@ -53,12 +54,14 @@ class InteractiveTimeline extends StatefulWidget {
   final TimelineController controller;
   final TimelinePlaybackController? playbackController;
   final VoidCallback? onInteraction;
+  final VideoThumbnailService? thumbnailService;
 
   const InteractiveTimeline({
     super.key,
     required this.controller,
     this.playbackController,
     this.onInteraction,
+    this.thumbnailService,
   });
 
   @override
@@ -880,6 +883,7 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
                                             pixelsPerSecond: pixelsPerSecond,
                                             onEdgeScrollCheck: (screenX) => _checkEdgeScrollForClip(screenX, pixelsPerSecond),
                                             onEdgeScrollStop: _stopEdgeScroll,
+                                            thumbnailService: widget.thumbnailService,
                                           ),
                                         ),
                                       ],
