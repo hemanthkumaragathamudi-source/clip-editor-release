@@ -4,19 +4,26 @@ import 'package:uuid/uuid.dart';
 import '../models/project_models.dart';
 import '../models/timeline_command.dart';
 import '../controllers/timeline_controller.dart';
+import '../controllers/timeline_playback_controller.dart';
 import '../services/audio_waveform_service.dart';
 import 'timeline_clip_widget.dart';
 
 class TimelineTrackWidget extends StatelessWidget {
   final TimelineTrack track;
   final TimelineController controller;
+  final TimelinePlaybackController? playbackController;
   final double pixelsPerSecond;
+  final void Function(double screenX)? onEdgeScrollCheck;
+  final VoidCallback? onEdgeScrollStop;
 
   const TimelineTrackWidget({
     super.key,
     required this.track,
     required this.controller,
+    this.playbackController,
     required this.pixelsPerSecond,
+    this.onEdgeScrollCheck,
+    this.onEdgeScrollStop,
   });
 
   @override
@@ -38,38 +45,48 @@ class TimelineTrackWidget extends StatelessWidget {
           }
         }
         dropTime = controller.snapToPlayheadOrClips(dropTime);
+
         final clip = TimelineClip(
           id: const Uuid().v4(),
           mediaAssetId: details.data.id,
+          timelineStartTime: dropTime,
+          sourceStartTime: 0.0,
           sourceDuration: details.data.durationSeconds > 0
               ? details.data.durationSeconds
               : 5.0,
-          timelineStartTime: dropTime,
         );
-        controller.executeCommand(AddClipCommand(track: track, clip: clip));
+
+        final command = AddClipCommand(
+          track: track,
+          clip: clip,
+        );
+        controller.executeCommand(command);
+        controller.selectClip(clip.id);
       },
       builder: (context, candidateData, rejectedData) {
-        final isHovering = candidateData.isNotEmpty;
+        final bool isDropTarget = candidateData.isNotEmpty;
 
-        return GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTap: () {
-            controller.clearSelection();
-          },
-          child: Container(
-            height: 60,
-            margin: const EdgeInsets.symmetric(vertical: 2.0),
-            color: isHovering
-                ? Colors.blueGrey[700]
-                : (track.isLocked ? Colors.grey[850] : Colors.grey[800]),
-            child: Opacity(
-              opacity: track.isHidden ? 0.35 : 1.0,
-              child: Stack(
+        return Container(
+          height: 60,
+          decoration: BoxDecoration(
+            color: isDropTarget
+                ? Colors.blue.withAlpha(51)
+                : Colors.transparent,
+            border: Border(
+              bottom: BorderSide(
+                color: Colors.white.withAlpha(25),
+                width: 1,
+              ),
+            ),
+          ),
+          child: ListenableBuilder(
+            listenable: controller,
+            builder: (context, _) {
+              return Stack(
                 clipBehavior: Clip.none,
                 children: track.clips.map((clip) {
                   final isSelected = controller.isClipSelected(clip.id);
-                  final displayClip =
-                      (controller.dragCurrentClip != null &&
+                  final displayClip = (controller.dragCurrentClip != null &&
                           controller.dragCurrentClip!.id == clip.id)
                       ? controller.dragCurrentClip!
                       : clip;
@@ -126,12 +143,18 @@ class TimelineTrackWidget extends StatelessWidget {
                         controller.updateClipDrag(
                           current.copyWith(timelineStartTime: newStart),
                         );
+
+                        final double effectivePixels = pixelsPerSecond * controller.zoomLevel;
+                        final double screenX = (newStart * effectivePixels) - controller.scrollOffset;
+                        onEdgeScrollCheck?.call(screenX);
                       }
                     },
                     onDragEnd: () {
                       if (isSelected && !track.isLocked) {
                         controller.endClipDrag(track);
                       }
+                      controller.clearSnapGuide();
+                      onEdgeScrollStop?.call();
                     },
                     onTrimStartBegin: () {
                       if (!track.isLocked) {
@@ -139,6 +162,7 @@ class TimelineTrackWidget extends StatelessWidget {
                           controller.selectClip(clip.id);
                         }
                         controller.startClipDrag(clip);
+                        playbackController?.pause();
                       }
                     },
                     onTrimStart: (deltaSeconds) {
@@ -148,6 +172,9 @@ class TimelineTrackWidget extends StatelessWidget {
                         final speed = current.playbackSpeed > 0
                             ? current.playbackSpeed
                             : 1.0;
+                        final bounds = controller.getAdjacentClipBounds(track, current);
+                        final minTimelineStart = bounds.minStartTime;
+
                         double newStart =
                             current.timelineStartTime + deltaSeconds;
 
@@ -157,10 +184,10 @@ class TimelineTrackWidget extends StatelessWidget {
                             newStart - current.timelineStartTime;
 
                         final minTimelineDelta =
-                            (-current.timelineStartTime >
+                            (minTimelineStart - current.timelineStartTime >
                                     -current.sourceStartTime / speed)
-                                ? -current.timelineStartTime
-                                : -current.sourceStartTime / speed;
+                                ? (minTimelineStart - current.timelineStartTime)
+                                : (-current.sourceStartTime / speed);
                         final maxTimelineDelta =
                             (current.sourceDuration - 0.1) / speed;
 
@@ -177,7 +204,7 @@ class TimelineTrackWidget extends StatelessWidget {
                           final newDuration =
                               current.sourceDuration - sourceDelta;
 
-                          if (finalStart >= 0 &&
+                          if (finalStart >= minTimelineStart &&
                               newSourceStart >= 0 &&
                               newDuration >= 0.1) {
                             controller.updateClipDrag(
@@ -187,6 +214,14 @@ class TimelineTrackWidget extends StatelessWidget {
                                 sourceDuration: newDuration,
                               ),
                             );
+
+                            // Live preview of trimmed in-point
+                            playbackController?.previewScrub(finalStart);
+
+                            // Edge scroll check
+                            final double effectivePixels = pixelsPerSecond * controller.zoomLevel;
+                            final double screenX = (finalStart * effectivePixels) - controller.scrollOffset;
+                            onEdgeScrollCheck?.call(screenX);
                           }
                         }
                       }
@@ -196,6 +231,9 @@ class TimelineTrackWidget extends StatelessWidget {
                           controller.dragCurrentClip != null) {
                         controller.endClipDrag(track);
                       }
+                      controller.clearSnapGuide();
+                      playbackController?.endPreviewScrub();
+                      onEdgeScrollStop?.call();
                     },
                     onTrimEndBegin: () {
                       if (!track.isLocked) {
@@ -203,6 +241,7 @@ class TimelineTrackWidget extends StatelessWidget {
                           controller.selectClip(clip.id);
                         }
                         controller.startClipDrag(clip);
+                        playbackController?.pause();
                       }
                     },
                     onTrimEnd: (deltaSeconds) {
@@ -214,6 +253,8 @@ class TimelineTrackWidget extends StatelessWidget {
                             : 1.0;
                         final maxSourceDuration =
                             controller.getMaxSourceDuration(current);
+                        final bounds = controller.getAdjacentClipBounds(track, current);
+                        final maxTimelineEnd = bounds.maxEndTime;
 
                         double endTarget =
                             current.timelineStartTime +
@@ -225,8 +266,14 @@ class TimelineTrackWidget extends StatelessWidget {
                             endTarget - current.timelineStartTime;
                         final maxAllowedSourceDuration =
                             maxSourceDuration - current.sourceStartTime;
-                        final maxAllowedTimelineDuration =
+                        final maxAllowedTimelineBySource =
                             maxAllowedSourceDuration / speed;
+                        final maxAllowedTimelineByNextClip =
+                            maxTimelineEnd - current.timelineStartTime;
+                        final maxAllowedTimelineDuration =
+                            (maxAllowedTimelineBySource < maxAllowedTimelineByNextClip)
+                                ? maxAllowedTimelineBySource
+                                : maxAllowedTimelineByNextClip;
 
                         if (maxAllowedTimelineDuration >= 0.1 / speed) {
                           newTimelineDuration = newTimelineDuration.clamp(
@@ -234,9 +281,20 @@ class TimelineTrackWidget extends StatelessWidget {
                             maxAllowedTimelineDuration,
                           );
                           final newSourceDuration = newTimelineDuration * speed;
+                          final finalEnd = current.timelineStartTime + newTimelineDuration;
+
                           controller.updateClipDrag(
                             current.copyWith(sourceDuration: newSourceDuration),
                           );
+
+                          // Live preview of trimmed out-point (seek to frame right at or before cut)
+                          final previewPos = (finalEnd - 0.001).clamp(current.timelineStartTime, double.infinity);
+                          playbackController?.previewScrub(previewPos);
+
+                          // Edge scroll check
+                          final double effectivePixels = pixelsPerSecond * controller.zoomLevel;
+                          final double screenX = (finalEnd * effectivePixels) - controller.scrollOffset;
+                          onEdgeScrollCheck?.call(screenX);
                         }
                       }
                     },
@@ -245,6 +303,9 @@ class TimelineTrackWidget extends StatelessWidget {
                           controller.dragCurrentClip != null) {
                         controller.endClipDrag(track);
                       }
+                      controller.clearSnapGuide();
+                      playbackController?.endPreviewScrub();
+                      onEdgeScrollStop?.call();
                     },
                     onSplit: track.isLocked
                         ? null
@@ -257,8 +318,8 @@ class TimelineTrackWidget extends StatelessWidget {
                         : controller.deleteSelectedClip,
                   );
                 }).toList(),
-              ),
-            ),
+              );
+            },
           ),
         );
       },

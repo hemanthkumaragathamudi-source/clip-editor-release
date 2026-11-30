@@ -30,9 +30,33 @@ class TimelineController extends ChangeNotifier {
   bool _isSnappingEnabled = true;
   bool get isSnappingEnabled => _isSnappingEnabled;
 
+  double? _activeSnapTime;
+  double? get activeSnapTime => _activeSnapTime;
+
+  /// High-efficiency notifier for magnetic snap guideline overlay rendering.
+  final ValueNotifier<double?> snapGuideNotifier = ValueNotifier<double?>(null);
+  ValueListenable<double?> get snapGuideListenable => snapGuideNotifier;
+
   void toggleSnapping() {
     _isSnappingEnabled = !_isSnappingEnabled;
+    if (!_isSnappingEnabled) {
+      clearSnapGuide();
+    }
     notifyListeners();
+  }
+
+  void clearSnapGuide() {
+    _activeSnapTime = null;
+    if (snapGuideNotifier.value != null) {
+      snapGuideNotifier.value = null;
+    }
+  }
+
+  void _updateSnapGuide(double? snapTime) {
+    _activeSnapTime = snapTime;
+    if (snapGuideNotifier.value != snapTime) {
+      snapGuideNotifier.value = snapTime;
+    }
   }
 
   // Getters
@@ -385,23 +409,45 @@ class TimelineController extends ChangeNotifier {
   }
 
   void splitSelectedClipAtPlayhead() {
-    final selectedClip = getSelectedClip();
-    final track = getTrackForSelectedClip();
+    TimelineClip? targetClip = getSelectedClip();
+    TimelineTrack? targetTrack = getTrackForSelectedClip();
 
-    if (selectedClip != null && track != null && !track.isLocked) {
-      final speed = selectedClip.playbackSpeed > 0 ? selectedClip.playbackSpeed : 1.0;
+    if (targetClip == null || targetTrack == null) {
+      // Fallback: If no clip is currently selected, find the topmost eligible clip under the playhead.
+      if (_project != null) {
+        for (final track in _project!.tracks) {
+          if (track.isLocked) continue;
+          for (final clip in track.clips) {
+            final start = clip.timelineStartTime;
+            final end = start + clip.timelineDuration;
+            if (_playheadPosition >= start && _playheadPosition <= end) {
+              targetClip = clip;
+              targetTrack = track;
+              break;
+            }
+          }
+          if (targetClip != null) break;
+        }
+      }
+    }
+
+    if (targetClip != null && targetTrack != null && !targetTrack.isLocked) {
+      final speed = targetClip.playbackSpeed > 0 ? targetClip.playbackSpeed : 1.0;
       final minDeltaTimeline = 0.05 / speed;
-      final minSplit = selectedClip.timelineStartTime + minDeltaTimeline;
-      final maxSplit = selectedClip.timelineStartTime + selectedClip.timelineDuration - minDeltaTimeline;
+      final minSplit = targetClip.timelineStartTime + minDeltaTimeline;
+      final maxSplit = targetClip.timelineStartTime + targetClip.timelineDuration - minDeltaTimeline;
 
       // Ensure playhead is strictly within valid clip boundaries
       if (_playheadPosition >= minSplit && _playheadPosition <= maxSplit) {
         final command = SplitClipCommand(
-          track: track,
-          originalClip: selectedClip,
+          track: targetTrack,
+          originalClip: targetClip,
           splitTimeInTimeline: _playheadPosition,
         );
         executeCommand(command);
+
+        // Preserve selection continuity: select the right split clip
+        selectClip(command.rightClip.id);
       }
     }
   }
@@ -795,7 +841,10 @@ class TimelineController extends ChangeNotifier {
     double thresholdPixels = 10.0,
     double pixelsPerSecond = 100.0,
   }) {
-    if (_project == null || !_isSnappingEnabled) return time;
+    if (_project == null || !_isSnappingEnabled) {
+      _updateSnapGuide(null);
+      return time;
+    }
 
     final double effectivePps =
         (pixelsPerSecond > 0 ? pixelsPerSecond : 100.0) * zoomLevel;
@@ -830,11 +879,15 @@ class TimelineController extends ChangeNotifier {
       }
     }
 
+    _updateSnapGuide(closestSnap);
     return closestSnap ?? time;
   }
 
   double snapToPlayheadOrClips(double time, {double thresholdPixels = 10.0}) {
-    if (_project == null || !_isSnappingEnabled) return time;
+    if (_project == null || !_isSnappingEnabled) {
+      _updateSnapGuide(null);
+      return time;
+    }
 
     // Convert pixel threshold to seconds based on current zoom
     const double pixelsPerSecond = 100.0;
@@ -859,13 +912,55 @@ class TimelineController extends ChangeNotifier {
     for (var track in _project!.tracks) {
       for (var clip in track.clips) {
         // Skip checking snap to the clip being dragged itself to avoid weird snapping to itself
-        // (Handled by caller using new drag clip values which won't match existing clip bounds anyway)
+        if (_dragInitialClip != null && clip.id == _dragInitialClip!.id) {
+          continue;
+        }
         checkSnap(clip.timelineStartTime);
         checkSnap(clip.timelineStartTime + clip.timelineDuration);
       }
     }
 
+    _updateSnapGuide(closestSnap);
     return closestSnap ?? time;
+  }
+
+  /// Returns the minimum allowed start time and maximum allowed end time for [clip]
+  /// based on adjacent clips on [track] to prevent accidental overlapping during trimming.
+  ({double minStartTime, double maxEndTime}) getAdjacentClipBounds(
+    TimelineTrack track,
+    TimelineClip clip,
+  ) {
+    double minStart = 0.0;
+    double maxEnd = double.infinity;
+
+    for (final other in track.clips) {
+      if (other.id == clip.id) continue;
+      final otherStart = other.timelineStartTime;
+      final otherEnd = otherStart + other.timelineDuration;
+
+      // Other clip is before this clip on the timeline
+      if (otherEnd <= clip.timelineStartTime + 0.001) {
+        if (otherEnd > minStart) {
+          minStart = otherEnd;
+        }
+      }
+      // Other clip is after this clip on the timeline
+      if (otherStart >= clip.timelineStartTime + clip.timelineDuration - 0.001) {
+        if (otherStart < maxEnd) {
+          maxEnd = otherStart;
+        }
+      }
+    }
+
+    // Defensive clamping in case of pre-existing imperfect data
+    if (minStart > clip.timelineStartTime) {
+      minStart = clip.timelineStartTime;
+    }
+    if (maxEnd < clip.timelineStartTime + clip.timelineDuration) {
+      maxEnd = clip.timelineStartTime + clip.timelineDuration;
+    }
+
+    return (minStartTime: minStart, maxEndTime: maxEnd);
   }
 
   /// Returns the maximum available source media duration for [clip].
@@ -908,6 +1003,7 @@ class TimelineController extends ChangeNotifier {
 
   @override
   void dispose() {
+    snapGuideNotifier.dispose();
     playheadNotifier.dispose();
     super.dispose();
   }

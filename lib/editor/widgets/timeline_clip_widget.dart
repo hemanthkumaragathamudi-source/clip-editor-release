@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import '../models/project_models.dart';
 import 'audio_waveform_painter.dart';
 
-class TimelineClipWidget extends StatelessWidget {
+class TimelineClipWidget extends StatefulWidget {
   final TimelineClip clip;
   final String trackType;
   final List<double>? waveformPeaks;
@@ -50,8 +50,17 @@ class TimelineClipWidget extends StatelessWidget {
     this.onDelete,
   });
 
+  @override
+  State<TimelineClipWidget> createState() => _TimelineClipWidgetState();
+}
+
+class _TimelineClipWidgetState extends State<TimelineClipWidget> {
+  bool _isTrimmingLeft = false;
+  bool _isTrimmingRight = false;
+  double _trimDeltaSeconds = 0.0;
+
   void _showContextMenu(BuildContext context, Offset globalPosition) {
-    onTap(); // Select the clip first
+    widget.onTap(); // Select the clip first
 
     final RenderBox overlay =
         Overlay.of(context).context.findRenderObject() as RenderBox;
@@ -68,18 +77,57 @@ class TimelineClipWidget extends StatelessWidget {
         PopupMenuItem(value: 'delete', child: const Text('Delete')),
       ],
     ).then((value) {
-      if (value == 'split') onSplit?.call();
-      if (value == 'duplicate') onDuplicate?.call();
-      if (value == 'delete') onDelete?.call();
+      if (value == 'split') widget.onSplit?.call();
+      if (value == 'duplicate') widget.onDuplicate?.call();
+      if (value == 'delete') widget.onDelete?.call();
     });
+  }
+
+  Widget _buildTrimBadge(String label, double timeSeconds, double deltaSeconds) {
+    final sign = deltaSeconds >= 0 ? '+' : '-';
+    final absDelta = deltaSeconds.abs();
+    final safeTime = timeSeconds.clamp(0.0, double.infinity);
+    final m = (safeTime.floor() ~/ 60).toString().padLeft(2, '0');
+    final s = (safeTime.floor() % 60).toString().padLeft(2, '0');
+    final cs = ((safeTime - safeTime.floor()) * 100).floor().clamp(0, 99).toString().padLeft(2, '0');
+    final deltaStr = absDelta.toStringAsFixed(2);
+    final text = '$label: $m:$s.$cs ($sign${deltaStr}s)';
+
+    return IgnorePointer(
+      child: Container(
+        key: const ValueKey('trim_delta_badge'),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        decoration: BoxDecoration(
+          color: const Color(0xEE1A1B26),
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(color: const Color(0xFF00E5FF), width: 1.0),
+          boxShadow: const [
+            BoxShadow(
+              color: Colors.black54,
+              blurRadius: 4,
+              offset: Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Text(
+          text,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 10,
+            fontWeight: FontWeight.bold,
+            fontFamily: 'monospace',
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final double effectivePixels = pixelsPerSecond * zoomLevel;
+    final double effectivePixels = widget.pixelsPerSecond * widget.zoomLevel;
     final double left =
-        (clip.timelineStartTime * effectivePixels) - scrollOffset;
-    final double width = (clip.timelineDuration * effectivePixels).clamp(
+        (widget.clip.timelineStartTime * effectivePixels) - widget.scrollOffset;
+    final double width = (widget.clip.timelineDuration * effectivePixels).clamp(
       0.0,
       double.infinity,
     );
@@ -96,28 +144,28 @@ class TimelineClipWidget extends StatelessWidget {
         children: [
           // Base clip rendering and dragging
           GestureDetector(
-            onTap: onTap,
+            onTap: widget.onTap,
             onSecondaryTapDown: (details) {
               _showContextMenu(context, details.globalPosition);
             },
-            onHorizontalDragStart: (_) => onDragStart?.call(),
+            onHorizontalDragStart: (_) => widget.onDragStart?.call(),
             onHorizontalDragUpdate: (details) {
               final double deltaSeconds = details.delta.dx / effectivePixels;
-              onDragMove(deltaSeconds);
+              widget.onDragMove(deltaSeconds);
             },
-            onHorizontalDragEnd: (_) => onDragEnd?.call(),
-            onHorizontalDragCancel: () => onDragEnd?.call(),
+            onHorizontalDragEnd: (_) => widget.onDragEnd?.call(),
+            onHorizontalDragCancel: () => widget.onDragEnd?.call(),
             child: Builder(
               builder: (context) {
                 Color baseColor;
-                if (trackType == 'audio') {
-                  baseColor = isSelected ? Colors.teal.shade600 : Colors.teal.shade800;
-                } else if (trackType == 'caption' || clip.captionConfig != null) {
-                  baseColor = isSelected ? Colors.deepPurple.shade500 : Colors.deepPurple.shade700;
-                } else if (trackType == 'text' || clip.textConfig != null) {
-                  baseColor = isSelected ? Colors.orange.shade700 : Colors.deepOrange.shade800;
+                if (widget.trackType == 'audio') {
+                  baseColor = widget.isSelected ? Colors.teal.shade600 : Colors.teal.shade800;
+                } else if (widget.trackType == 'caption' || widget.clip.captionConfig != null) {
+                  baseColor = widget.isSelected ? Colors.deepPurple.shade500 : Colors.deepPurple.shade700;
+                } else if (widget.trackType == 'text' || widget.clip.textConfig != null) {
+                  baseColor = widget.isSelected ? Colors.orange.shade700 : Colors.deepOrange.shade800;
                 } else {
-                  baseColor = isSelected
+                  baseColor = widget.isSelected
                       ? Colors.blue.withAlpha(255)
                       : Colors.blueAccent.withAlpha(204);
                 }
@@ -128,10 +176,10 @@ class TimelineClipWidget extends StatelessWidget {
                     color: baseColor,
                     borderRadius: BorderRadius.circular(4),
                     border: Border.all(
-                      color: isSelected ? Colors.amberAccent : Colors.black54,
-                      width: isSelected ? 2.5 : 1.0,
+                      color: widget.isSelected ? Colors.amberAccent : Colors.black54,
+                      width: widget.isSelected ? 2.5 : 1.0,
                     ),
-                    boxShadow: isSelected
+                    boxShadow: widget.isSelected
                         ? [
                             BoxShadow(
                               color: Colors.amberAccent.withAlpha(160),
@@ -143,16 +191,16 @@ class TimelineClipWidget extends StatelessWidget {
                   ),
                   child: Stack(
                     children: [
-                      if (waveformPeaks != null && waveformPeaks!.isNotEmpty)
+                      if (widget.waveformPeaks != null && widget.waveformPeaks!.isNotEmpty)
                         Positioned.fill(
                           child: CustomPaint(
                             painter: AudioWaveformPainter(
-                              peaks: waveformPeaks!,
-                              sourceStartTime: clip.sourceStartTime,
-                              sourceDuration: clip.sourceDuration,
-                              totalAssetDuration: assetTotalDuration > 0
-                                  ? assetTotalDuration
-                                  : clip.sourceDuration,
+                              peaks: widget.waveformPeaks!,
+                              sourceStartTime: widget.clip.sourceStartTime,
+                              sourceDuration: widget.clip.sourceDuration,
+                              totalAssetDuration: widget.assetTotalDuration > 0
+                                  ? widget.assetTotalDuration
+                                  : widget.clip.sourceDuration,
                               waveColor: Colors.white.withAlpha(120),
                             ),
                           ),
@@ -161,17 +209,17 @@ class TimelineClipWidget extends StatelessWidget {
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 4.0),
                           child: Text(
-                            clip.textConfig != null
-                                ? 'Text: "${clip.textConfig!.text}" (${clip.timelineDuration.toStringAsFixed(2)}s)'
-                                : (clip.captionConfig != null
-                                    ? 'CC: "${clip.captionConfig!.text}" (${clip.timelineDuration.toStringAsFixed(2)}s)'
-                                    : (clip.playbackSpeed != 1.0
-                                        ? 'Clip: ${clip.timelineDuration.toStringAsFixed(2)}s (${clip.playbackSpeed.toStringAsFixed(2)}x)'
-                                        : 'Clip: ${clip.timelineDuration.toStringAsFixed(2)}s')),
+                            widget.clip.textConfig != null
+                                ? 'Text: "${widget.clip.textConfig!.text}" (${widget.clip.timelineDuration.toStringAsFixed(2)}s)'
+                                : (widget.clip.captionConfig != null
+                                    ? 'CC: "${widget.clip.captionConfig!.text}" (${widget.clip.timelineDuration.toStringAsFixed(2)}s)'
+                                    : (widget.clip.playbackSpeed != 1.0
+                                        ? 'Clip: ${widget.clip.timelineDuration.toStringAsFixed(2)}s (${widget.clip.playbackSpeed.toStringAsFixed(2)}x)'
+                                        : 'Clip: ${widget.clip.timelineDuration.toStringAsFixed(2)}s')),
                             style: TextStyle(
                               color: Colors.white,
                               fontSize: 10,
-                              fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                              fontWeight: widget.isSelected ? FontWeight.bold : FontWeight.normal,
                               shadows: const [
                                 Shadow(
                                   color: Colors.black87,
@@ -200,22 +248,44 @@ class TimelineClipWidget extends StatelessWidget {
               cursor: SystemMouseCursors.resizeLeftRight,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: onTap,
-                onHorizontalDragStart: (_) => onTrimStartBegin?.call(),
+                onTap: widget.onTap,
+                onHorizontalDragStart: (_) {
+                  setState(() {
+                    _isTrimmingLeft = true;
+                    _isTrimmingRight = false;
+                    _trimDeltaSeconds = 0.0;
+                  });
+                  widget.onTrimStartBegin?.call();
+                },
                 onHorizontalDragUpdate: (details) {
                   final double deltaSeconds =
                       details.delta.dx / effectivePixels;
-                  onTrimStart(deltaSeconds);
+                  setState(() {
+                    _trimDeltaSeconds += deltaSeconds;
+                  });
+                  widget.onTrimStart(deltaSeconds);
                 },
-                onHorizontalDragEnd: (_) => onTrimStartEnd?.call(),
-                onHorizontalDragCancel: () => onTrimStartEnd?.call(),
+                onHorizontalDragEnd: (_) {
+                  setState(() {
+                    _isTrimmingLeft = false;
+                    _trimDeltaSeconds = 0.0;
+                  });
+                  widget.onTrimStartEnd?.call();
+                },
+                onHorizontalDragCancel: () {
+                  setState(() {
+                    _isTrimmingLeft = false;
+                    _trimDeltaSeconds = 0.0;
+                  });
+                  widget.onTrimStartEnd?.call();
+                },
                 child: Align(
                   alignment: Alignment.centerLeft,
                   child: Container(
                     margin: const EdgeInsets.only(left: 10),
                     width: 10,
                     decoration: BoxDecoration(
-                      color: isSelected ? Colors.white70 : Colors.transparent,
+                      color: widget.isSelected ? Colors.white70 : Colors.transparent,
                       borderRadius: const BorderRadius.only(
                         topLeft: Radius.circular(4),
                         bottomLeft: Radius.circular(4),
@@ -236,22 +306,44 @@ class TimelineClipWidget extends StatelessWidget {
               cursor: SystemMouseCursors.resizeLeftRight,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: onTap,
-                onHorizontalDragStart: (_) => onTrimEndBegin?.call(),
+                onTap: widget.onTap,
+                onHorizontalDragStart: (_) {
+                  setState(() {
+                    _isTrimmingRight = true;
+                    _isTrimmingLeft = false;
+                    _trimDeltaSeconds = 0.0;
+                  });
+                  widget.onTrimEndBegin?.call();
+                },
                 onHorizontalDragUpdate: (details) {
                   final double deltaSeconds =
                       details.delta.dx / effectivePixels;
-                  onTrimEnd(deltaSeconds);
+                  setState(() {
+                    _trimDeltaSeconds += deltaSeconds;
+                  });
+                  widget.onTrimEnd(deltaSeconds);
                 },
-                onHorizontalDragEnd: (_) => onTrimEndEnd?.call(),
-                onHorizontalDragCancel: () => onTrimEndEnd?.call(),
+                onHorizontalDragEnd: (_) {
+                  setState(() {
+                    _isTrimmingRight = false;
+                    _trimDeltaSeconds = 0.0;
+                  });
+                  widget.onTrimEndEnd?.call();
+                },
+                onHorizontalDragCancel: () {
+                  setState(() {
+                    _isTrimmingRight = false;
+                    _trimDeltaSeconds = 0.0;
+                  });
+                  widget.onTrimEndEnd?.call();
+                },
                 child: Align(
                   alignment: Alignment.centerRight,
                   child: Container(
                     margin: const EdgeInsets.only(right: 10),
                     width: 10,
                     decoration: BoxDecoration(
-                      color: isSelected ? Colors.white70 : Colors.transparent,
+                      color: widget.isSelected ? Colors.white70 : Colors.transparent,
                       borderRadius: const BorderRadius.only(
                         topRight: Radius.circular(4),
                         bottomRight: Radius.circular(4),
@@ -262,6 +354,27 @@ class TimelineClipWidget extends StatelessWidget {
               ),
             ),
           ),
+          // Trim delta badge during active trim
+          if (_isTrimmingLeft)
+            Positioned(
+              top: -26,
+              left: 0,
+              child: _buildTrimBadge(
+                'In',
+                widget.clip.timelineStartTime,
+                _trimDeltaSeconds,
+              ),
+            ),
+          if (_isTrimmingRight)
+            Positioned(
+              top: -26,
+              right: 0,
+              child: _buildTrimBadge(
+                'Out',
+                widget.clip.timelineStartTime + widget.clip.timelineDuration,
+                _trimDeltaSeconds,
+              ),
+            ),
         ],
       ),
     );

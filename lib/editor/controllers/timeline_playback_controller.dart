@@ -131,6 +131,8 @@ class TimelinePlaybackController extends ChangeNotifier {
   double? _pendingScrubTimelinePos;
   DateTime _lastScrubSeekTime = DateTime.fromMillisecondsSinceEpoch(0);
   static const int _scrubThrottleIntervalMs = 60;
+  bool _isPreviewScrubbing = false;
+  bool get isPreviewScrubbing => _isPreviewScrubbing;
 
   // Deduplicated volume state
   double? _lastAppliedVolume;
@@ -231,7 +233,7 @@ class TimelinePlaybackController extends ChangeNotifier {
       _lastKnownProject = timelineController.project;
       resetProjectState();
     }
-    if (!_isPlaying) {
+    if (!_isPlaying && !_isPreviewScrubbing) {
       // Refresh active video, secondary leases, and audio players when project/properties change while paused
       _syncWithTimeline(timelineController.playheadPosition);
     }
@@ -297,6 +299,29 @@ class TimelinePlaybackController extends ChangeNotifier {
     if (_pendingScrubTimelinePos != null) {
       _executeScrubSeek(_pendingScrubTimelinePos!);
     }
+  }
+
+  /// Dispatches a throttled scrub seek to [timelinePos] for previewing trim/cut points
+  /// without altering the editing playhead position in [timelineController].
+  void previewScrub(double timelinePos) {
+    if (_disposed || _isShuttingDown) return;
+    if (_isPlaying) {
+      pause();
+    }
+    _hasPausedPlayback = false;
+    _isPreviewScrubbing = true;
+    final totalDuration = getTotalTimelineDuration();
+    final clampedPos = totalDuration > 0
+        ? timelinePos.clamp(0.0, totalDuration)
+        : (timelinePos < 0 ? 0.0 : timelinePos);
+    _handleScrubSeek(clampedPos);
+  }
+
+  /// Concludes a trim preview scrub gesture, flushing any debounced seeks
+  /// and resetting the preview scrub flag.
+  void endPreviewScrub() {
+    _isPreviewScrubbing = false;
+    _flushPendingScrubSeek();
   }
 
   void _applyVolumeIfChanged(MediaPlayerService player, double volume, {bool force = false}) {

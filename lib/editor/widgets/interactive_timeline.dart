@@ -75,12 +75,16 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
   bool _isScrollbarDragging = false;
   bool _didManualNavigate = false;
   bool _isPlayheadDragging = false;
+  bool _isClipOrTrimDragging = false;
   bool _isRulerScrubbing = false;
   Timer? _edgeScrollTimer;
   double _edgeScrollVelocity = 0.0;
 
   @visibleForTesting
   bool get isPlayheadDragging => _isPlayheadDragging;
+
+  @visibleForTesting
+  bool get isClipOrTrimDragging => _isClipOrTrimDragging;
 
   @visibleForTesting
   bool get isEdgeScrolling =>
@@ -261,7 +265,15 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
     _didManualNavigate = true;
     _lastManualInteractionTime = DateTime.now();
     _stopEdgeScroll();
+    widget.controller.clearSnapGuide();
     widget.playbackController?.flushPendingScrubSeek();
+  }
+
+  void _checkEdgeScrollForClip(double screenX, double pixelsPerSecond) {
+    _isClipOrTrimDragging = true;
+    _didManualNavigate = true;
+    _lastManualInteractionTime = DateTime.now();
+    _checkEdgeScroll(screenX, pixelsPerSecond);
   }
 
   void _checkEdgeScroll(double screenX, double pixelsPerSecond) {
@@ -298,7 +310,8 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
 
     _edgeScrollTimer =
         Timer.periodic(const Duration(milliseconds: 16), (timer) {
-      if (!mounted || !_isPlayheadDragging || _edgeScrollVelocity == 0.0) {
+      final bool isDragging = _isPlayheadDragging || _isClipOrTrimDragging;
+      if (!mounted || !isDragging || _edgeScrollVelocity == 0.0) {
         _stopEdgeScroll();
         return;
       }
@@ -311,17 +324,19 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
       if (targetOffset != widget.controller.scrollOffset) {
         widget.controller.setScrollOffset(targetOffset);
 
-        final double effectivePixels =
-            pixelsPerSecond * widget.controller.zoomLevel;
-        if (effectivePixels > 0) {
-          final double playheadDelta = step / effectivePixels;
-          final double maxDuration =
-              widget.controller.totalTimelineDuration;
-          final double currentPos = widget.controller.playheadPosition;
-          final double newPlayhead = maxDuration > 0
-              ? (currentPos + playheadDelta).clamp(0.0, maxDuration)
-              : (currentPos + playheadDelta).clamp(0.0, double.infinity);
-          widget.controller.setPlayheadPosition(newPlayhead);
+        if (_isPlayheadDragging) {
+          final double effectivePixels =
+              pixelsPerSecond * widget.controller.zoomLevel;
+          if (effectivePixels > 0) {
+            final double playheadDelta = step / effectivePixels;
+            final double maxDuration =
+                widget.controller.totalTimelineDuration;
+            final double currentPos = widget.controller.playheadPosition;
+            final double newPlayhead = maxDuration > 0
+                ? (currentPos + playheadDelta).clamp(0.0, maxDuration)
+                : (currentPos + playheadDelta).clamp(0.0, double.infinity);
+            widget.controller.setPlayheadPosition(newPlayhead);
+          }
         }
       } else {
         _stopEdgeScroll();
@@ -333,6 +348,7 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
     _edgeScrollTimer?.cancel();
     _edgeScrollTimer = null;
     _edgeScrollVelocity = 0.0;
+    _isClipOrTrimDragging = false;
   }
 
   void _handlePointerPanZoomStart(PointerPanZoomStartEvent event) {
@@ -860,7 +876,10 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
                                           child: TimelineTrackWidget(
                                             track: track,
                                             controller: widget.controller,
+                                            playbackController: widget.playbackController,
                                             pixelsPerSecond: pixelsPerSecond,
+                                            onEdgeScrollCheck: (screenX) => _checkEdgeScrollForClip(screenX, pixelsPerSecond),
+                                            onEdgeScrollStop: _stopEdgeScroll,
                                           ),
                                         ),
                                       ],
@@ -978,6 +997,43 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
                   child: RepaintBoundary(
                     child: Stack(
                       children: [
+                        // 0. Magnetic snap guide overlay (high-visibility electric cyan vertical line)
+                        ValueListenableBuilder<double?>(
+                          valueListenable: widget.controller.snapGuideNotifier,
+                          builder: (context, snapTime, _) {
+                            if (snapTime == null || !widget.controller.isSnappingEnabled) {
+                              return const SizedBox.shrink();
+                            }
+                            final effectivePixels = pixelsPerSecond * widget.controller.zoomLevel;
+                            final double left = (snapTime * effectivePixels) - widget.controller.scrollOffset;
+                            if (left < 0 || left > _viewportWidth) {
+                              return const SizedBox.shrink();
+                            }
+
+                            return Positioned(
+                              key: const ValueKey('timeline_snap_guide'),
+                              left: left - 1.0,
+                              top: 0,
+                              bottom: 0,
+                              width: 2.0,
+                              child: IgnorePointer(
+                                child: Container(
+                                  decoration: const BoxDecoration(
+                                    color: Color(0xFF00E5FF),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: Color(0x9900E5FF),
+                                        blurRadius: 4,
+                                        spreadRadius: 1,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+
                         // 1. User's editing playhead (amber handle + vertical line)
                         ValueListenableBuilder<double>(
                           valueListenable: widget.controller.playheadNotifier,
