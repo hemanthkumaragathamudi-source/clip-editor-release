@@ -708,8 +708,60 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
     TimelineClip clip,
     TimelineClip Function(double) buildUpdatedClip,
   ) {
-    final clampedVal = value.clamp(min, max);
-    final sessionKey = 'slider_$label';
+    return _CoalescedSliderRow(
+      controller: widget.controller,
+      label: label,
+      value: value,
+      min: min,
+      max: max,
+      isLocked: isLocked,
+      clip: clip,
+      buildUpdatedClip: buildUpdatedClip,
+    );
+  }
+}
+
+class _CoalescedSliderRow extends StatefulWidget {
+  final TimelineController controller;
+  final String label;
+  final double value;
+  final double min;
+  final double max;
+  final bool isLocked;
+  final TimelineClip clip;
+  final TimelineClip Function(double) buildUpdatedClip;
+
+  const _CoalescedSliderRow({
+    required this.controller,
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.isLocked,
+    required this.clip,
+    required this.buildUpdatedClip,
+  });
+
+  @override
+  State<_CoalescedSliderRow> createState() => _CoalescedSliderRowState();
+}
+
+class _CoalescedSliderRowState extends State<_CoalescedSliderRow> {
+  bool _hadPointerInteraction = false;
+
+  String get _sessionKey => 'slider_${widget.label}';
+
+  void _clearPointerFlagLater() {
+    Future.microtask(() {
+      if (mounted) {
+        _hadPointerInteraction = false;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final clampedVal = widget.value.clamp(widget.min, widget.max);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2.0),
       child: Column(
@@ -719,8 +771,11 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Text(
-                label,
-                style: const TextStyle(fontSize: 11, color: EditorTheme.textSecondary),
+                widget.label,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: EditorTheme.textSecondary,
+                ),
               ),
               Text(
                 clampedVal.toStringAsFixed(2),
@@ -737,27 +792,50 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
               trackHeight: 2,
               thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
             ),
-            child: Slider(
-              value: clampedVal,
-              min: min,
-              max: max,
-              onChangeStart: isLocked
-                  ? null
-                  : (_) => widget.controller.beginPropertyEdit(
-                        clip,
-                        sessionKey: sessionKey,
-                      ),
-              onChanged: isLocked
-                  ? null
-                  : (val) => widget.controller.previewClipProperties(
-                        buildUpdatedClip(val),
-                        sessionKey: sessionKey,
-                      ),
-              onChangeEnd: isLocked
-                  ? null
-                  : (_) => widget.controller.commitPropertyEdit(
-                        sessionKey: sessionKey,
-                      ),
+            child: Listener(
+              onPointerDown: (_) {
+                _hadPointerInteraction = true;
+              },
+              onPointerUp: (_) => _clearPointerFlagLater(),
+              onPointerCancel: (_) => _clearPointerFlagLater(),
+              child: Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onFocusChange: (hasFocus) {
+                  if (!hasFocus) {
+                    widget.controller.commitPropertyEdit(
+                      sessionKey: _sessionKey,
+                    );
+                  }
+                },
+                child: Slider(
+                  value: clampedVal,
+                  min: widget.min,
+                  max: widget.max,
+                  onChangeStart: widget.isLocked
+                      ? null
+                      : (_) => widget.controller.beginPropertyEdit(
+                            widget.clip,
+                            sessionKey: _sessionKey,
+                          ),
+                  onChanged: widget.isLocked
+                      ? null
+                      : (val) => widget.controller.previewClipProperties(
+                            widget.buildUpdatedClip(val),
+                            sessionKey: _sessionKey,
+                          ),
+                  onChangeEnd: widget.isLocked
+                      ? null
+                      : (_) {
+                          if (_hadPointerInteraction) {
+                            _hadPointerInteraction = false;
+                            widget.controller.commitPropertyEdit(
+                              sessionKey: _sessionKey,
+                            );
+                          }
+                        },
+                ),
+              ),
             ),
           ),
         ],

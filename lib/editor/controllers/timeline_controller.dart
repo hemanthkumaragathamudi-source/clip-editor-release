@@ -1124,6 +1124,7 @@ class TimelineController extends ChangeNotifier {
 
   /// Toggles track lock.
   void toggleTrackLock(TimelineTrack track) {
+    commitPropertyEdit(notify: false);
     track.isLocked = !track.isLocked;
     notifyListeners();
   }
