@@ -237,11 +237,18 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
 
         // Auto-add to appropriate track ONLY if it's the very first clip on that track and timeline is empty
         final targetTrackType = type == 'audio' ? 'audio' : 'video';
-        final track = _currentProject!.tracks.firstWhere(
-          (t) => t.type == targetTrackType,
-          orElse: () => _currentProject!.tracks.first,
-        );
-        if (track.clips.isEmpty && _currentProject!.mediaAssets.length == 1) {
+        TimelineTrack? track;
+        for (final t in _currentProject!.tracks) {
+          if (t.type == targetTrackType &&
+              !t.isLocked &&
+              _timelineController.isAssetCompatibleWithTrack(newAsset, t)) {
+            track = t;
+            break;
+          }
+        }
+        if (track != null &&
+            track.clips.isEmpty &&
+            _currentProject!.mediaAssets.length == 1) {
           final clip = TimelineClip(
             id: const Uuid().v4(),
             mediaAssetId: mediaId,
@@ -289,23 +296,26 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
 
   void _addAssetToTimeline(MediaAsset asset) {
     if (_currentProject == null) return;
-    final targetTrackType = asset.type == 'audio' ? 'audio' : 'video';
-    final track = _currentProject!.tracks.firstWhere(
-      (t) => t.type == targetTrackType,
-      orElse: () => _currentProject!.tracks.first,
-    );
-
-    final playhead = _timelineController.playheadPosition;
-    final clip = TimelineClip(
-      id: const Uuid().v4(),
-      mediaAssetId: asset.id,
-      sourceDuration: asset.durationSeconds > 0 ? asset.durationSeconds : 5.0,
-      timelineStartTime: playhead,
-    );
-
-    _timelineController.executeCommand(
-      AddClipCommand(track: track, clip: clip),
-    );
+    final inserted = _timelineController.insertAssetAtPlayhead(asset);
+    if (inserted == null && mounted) {
+      final targetTrackType = asset.type == 'audio' ? 'audio' : 'video';
+      final matchingTracks = _currentProject!.tracks.where(
+        (t) =>
+            t.type == targetTrackType &&
+            _timelineController.isAssetCompatibleWithTrack(asset, t),
+      );
+      final bool allLocked =
+          matchingTracks.isNotEmpty && matchingTracks.every((t) => t.isLocked);
+      final String message = allLocked
+          ? '${targetTrackType[0].toUpperCase()}${targetTrackType.substring(1)} track is locked.'
+          : 'Unable to add asset onto a compatible unlocked track.';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
   }
 
   void _handleAddTextOverlay() {
@@ -331,12 +341,21 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     }
 
     final playhead = _timelineController.playheadPosition;
+    const double defaultTextDuration = 5.0;
+    final resolvedStart = _timelineController.findNonOverlappingStartTime(
+      track: textTrack,
+      desiredStartTime: playhead,
+      duration: defaultTextDuration,
+      allowShiftBackward: false,
+    );
+    if (resolvedStart == null) return;
+
     final clip = TimelineClip(
       id: const Uuid().v4(),
       mediaAssetId: '',
-      timelineStartTime: playhead,
+      timelineStartTime: resolvedStart,
       sourceStartTime: 0.0,
-      sourceDuration: 5.0,
+      sourceDuration: defaultTextDuration,
       textConfig: TextOverlay(
         text: 'New Text',
         fontFamily: 'Arial',

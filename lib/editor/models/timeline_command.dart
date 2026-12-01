@@ -1,5 +1,160 @@
+import 'dart:math' as math;
 import 'package:uuid/uuid.dart';
 import 'project_models.dart';
+
+/// Shared overlap and deterministic non-overlapping placement helpers for tracks.
+class TimelinePlacement {
+  static const double adjacencyTolerance = 0.001;
+
+  /// Returns `true` if placing an interval `[startTime, startTime + duration)`
+  /// would overlap any existing clip on [track] (excluding [excludeClipId]) or
+  /// any interval in [reservedIntervals].
+  static bool hasOverlap(
+    TimelineTrack track,
+    double startTime,
+    double duration, {
+    String? excludeClipId,
+    List<({double start, double end})> reservedIntervals = const [],
+  }) {
+    final endTime = startTime + duration;
+    for (final existing in track.clips) {
+      if (excludeClipId != null && existing.id == excludeClipId) continue;
+      final existingStart = existing.timelineStartTime;
+      final existingEnd = existing.timelineEndTime;
+      if (startTime < existingEnd - adjacencyTolerance &&
+          endTime > existingStart + adjacencyTolerance) {
+        return true;
+      }
+    }
+    for (final reserved in reservedIntervals) {
+      if (startTime < reserved.end - adjacencyTolerance &&
+          endTime > reserved.start + adjacencyTolerance) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Resolves a deterministic non-overlapping start time on [track] for a clip
+  /// of [duration] near [desiredStartTime].
+  ///
+  /// When [allowShiftBackward] is `false`, searches at or after [desiredStartTime].
+  /// When [allowShiftBackward] is `true`, considers valid gaps both before and after
+  /// [desiredStartTime] and selects the closest valid placement (tie-breaking forward).
+  /// Returns `null` if inputs are invalid or no valid placement fits within `[0, maxEndTime]`.
+  static double? findNonOverlappingStartTime({
+    required TimelineTrack track,
+    required double desiredStartTime,
+    required double duration,
+    String? excludeClipId,
+    List<({double start, double end})> reservedIntervals = const [],
+    bool allowShiftBackward = false,
+    double maxEndTime = double.infinity,
+  }) {
+    if (desiredStartTime.isNaN ||
+        desiredStartTime.isInfinite ||
+        duration.isNaN ||
+        duration.isInfinite ||
+        duration <= 0.0 ||
+        maxEndTime.isNaN) {
+      return null;
+    }
+    if (maxEndTime.isFinite && maxEndTime < duration - 1e-6) {
+      return null;
+    }
+
+    final double desired = desiredStartTime < 0.0 ? 0.0 : desiredStartTime;
+
+    final occupied = <({double start, double end})>[];
+    for (final existing in track.clips) {
+      if (excludeClipId != null && existing.id == excludeClipId) continue;
+      final double eStart = existing.timelineStartTime;
+      final double eEnd = existing.timelineEndTime;
+      if (!eStart.isFinite || !eEnd.isFinite) {
+        if (eEnd.isInfinite) return null;
+        continue;
+      }
+      if (eEnd > eStart) {
+        occupied.add((start: eStart < 0.0 ? 0.0 : eStart, end: eEnd));
+      }
+    }
+    for (final reserved in reservedIntervals) {
+      if (!reserved.start.isFinite || !reserved.end.isFinite) {
+        if (reserved.end.isInfinite) return null;
+        continue;
+      }
+      if (reserved.end > reserved.start) {
+        occupied.add((
+          start: reserved.start < 0.0 ? 0.0 : reserved.start,
+          end: reserved.end,
+        ));
+      }
+    }
+
+    occupied.sort((a, b) {
+      final cmp = a.start.compareTo(b.start);
+      return cmp != 0 ? cmp : a.end.compareTo(b.end);
+    });
+
+    final gaps = <({double start, double end})>[];
+    double cursor = 0.0;
+    for (final interval in occupied) {
+      if (interval.start > cursor) {
+        final double gapEnd = maxEndTime.isFinite
+            ? math.min(interval.start, maxEndTime)
+            : interval.start;
+        if (gapEnd > cursor) {
+          gaps.add((start: cursor, end: gapEnd));
+        }
+      }
+      if (interval.end > cursor) {
+        cursor = interval.end;
+      }
+      if (maxEndTime.isFinite && cursor >= maxEndTime) {
+        break;
+      }
+    }
+
+    if (!maxEndTime.isFinite || cursor < maxEndTime) {
+      gaps.add((start: cursor, end: maxEndTime));
+    }
+
+    if (!allowShiftBackward) {
+      for (final gap in gaps) {
+        if (gap.end - gap.start < duration - 1e-6) continue;
+        final double candidate = math.max(desired, gap.start);
+        final double maxAllowedStart = gap.end.isFinite
+            ? math.max(gap.start, gap.end - duration)
+            : double.infinity;
+        if (candidate <= maxAllowedStart + 1e-6) {
+          return candidate > maxAllowedStart ? maxAllowedStart : candidate;
+        }
+      }
+      return null;
+    }
+
+    double? bestStart;
+    double bestDistance = double.infinity;
+    for (final gap in gaps) {
+      if (gap.end - gap.start < duration - 1e-6) continue;
+      final double maxAllowedStart = gap.end.isFinite
+          ? math.max(gap.start, gap.end - duration)
+          : double.infinity;
+      final double candidate = desired.clamp(gap.start, maxAllowedStart);
+      final double distance = (candidate - desired).abs();
+      final bool isBetter =
+          distance < bestDistance - 1e-6 ||
+          ((distance - bestDistance).abs() <= 1e-6 &&
+              candidate >= desired &&
+              (bestStart == null || bestStart < desired));
+      if (isBetter) {
+        bestDistance = distance;
+        bestStart = candidate;
+      }
+    }
+    return bestStart;
+  }
+}
 
 abstract class TimelineCommand {
   void execute();
@@ -240,17 +395,31 @@ class DeleteClipCommand extends TimelineCommand {
 class DuplicateClipCommand extends TimelineCommand {
   final TimelineTrack track;
   final TimelineClip originalClip;
+  final double? targetStartTime;
   late final TimelineClip _duplicatedClip;
   int _insertedIndex = -1;
 
   TimelineClip get duplicatedClip => _duplicatedClip;
 
-  DuplicateClipCommand({required this.track, required this.originalClip}) {
-    // Duplicate next to original
+  DuplicateClipCommand({
+    required this.track,
+    required this.originalClip,
+    this.targetStartTime,
+  }) {
+    final double desiredStart =
+        originalClip.timelineStartTime + originalClip.timelineDuration;
+    final double resolvedStart = targetStartTime ??
+        (TimelinePlacement.findNonOverlappingStartTime(
+              track: track,
+              desiredStartTime: desiredStart,
+              duration: originalClip.timelineDuration,
+              allowShiftBackward: false,
+            ) ??
+            desiredStart);
+
     _duplicatedClip = originalClip.copyWith(
       id: const Uuid().v4(),
-      timelineStartTime:
-          originalClip.timelineStartTime + originalClip.timelineDuration,
+      timelineStartTime: resolvedStart,
     );
   }
 
@@ -270,9 +439,8 @@ class DuplicateClipCommand extends TimelineCommand {
 
   @override
   void undo() {
-    if (_insertedIndex != -1) {
-      track.clips.removeAt(_insertedIndex);
-    }
+    track.clips.removeWhere((c) => c.id == _duplicatedClip.id);
+    _insertedIndex = -1;
   }
 }
 

@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:uuid/uuid.dart';
 import '../models/project_models.dart';
-import '../models/timeline_command.dart';
 import '../controllers/timeline_controller.dart';
 import '../controllers/timeline_playback_controller.dart';
 import '../services/audio_waveform_service.dart';
@@ -37,6 +35,10 @@ class TimelineTrackWidget extends StatelessWidget {
             controller.isAssetCompatibleWithTrack(details.data, track);
       },
       onAcceptWithDetails: (details) {
+        if (track.isLocked ||
+            !controller.isAssetCompatibleWithTrack(details.data, track)) {
+          return;
+        }
         final renderBox = context.findRenderObject() as RenderBox?;
         double dropTime = controller.playheadPosition;
         if (renderBox != null) {
@@ -47,27 +49,15 @@ class TimelineTrackWidget extends StatelessWidget {
                 .clamp(0.0, double.infinity);
           }
         }
-        dropTime = controller.snapToPlayheadOrClips(
-          dropTime,
+        controller.insertAssetOnTrack(
+          details.data,
+          track,
+          desiredStartTime: dropTime,
+          snap: true,
           pixelsPerSecond: pixelsPerSecond,
+          allowShiftBackward: true,
+          selectInserted: true,
         );
-
-        final clip = TimelineClip(
-          id: const Uuid().v4(),
-          mediaAssetId: details.data.id,
-          timelineStartTime: dropTime,
-          sourceStartTime: 0.0,
-          sourceDuration: details.data.durationSeconds > 0
-              ? details.data.durationSeconds
-              : 5.0,
-        );
-
-        final command = AddClipCommand(
-          track: track,
-          clip: clip,
-        );
-        controller.executeCommand(command);
-        controller.selectClip(clip.id);
       },
       builder: (context, candidateData, rejectedData) {
         final bool isDropTarget = candidateData.isNotEmpty;

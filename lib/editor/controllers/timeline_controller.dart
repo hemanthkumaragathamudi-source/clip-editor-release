@@ -808,41 +808,67 @@ class TimelineController extends ChangeNotifier {
     deleteSelectedClips();
   }
 
-  /// Duplicates all currently selected clips.
+  /// Duplicates all currently selected clips into non-overlapping slots.
   /// If multiple clips are selected, combines into a [CompositeCommand] for atomic undo/redo,
   /// and updates selection to the new duplicated clips.
-  void duplicateSelectedClips() {
-    if (_project == null || _selectedClipIds.isEmpty) return;
+  /// Returns the newly created clips (empty if locked or no valid placement is available).
+  List<TimelineClip> duplicateSelectedClips({
+    double maxEndTime = double.infinity,
+  }) {
+    if (_project == null || _selectedClipIds.isEmpty) return const [];
 
     final commands = <DuplicateClipCommand>[];
     for (final track in _project!.tracks) {
       if (track.isLocked) continue;
+      final reservedIntervals = <({double start, double end})>[];
       for (final clip in track.clips) {
-        if (_selectedClipIds.contains(clip.id)) {
-          commands.add(DuplicateClipCommand(track: track, originalClip: clip));
+        if (!_selectedClipIds.contains(clip.id)) continue;
+        final double duration = clip.timelineDuration;
+        final double desiredStart = clip.timelineStartTime + duration;
+        final double? targetStart = findNonOverlappingStartTime(
+          track: track,
+          desiredStartTime: desiredStart,
+          duration: duration,
+          reservedIntervals: reservedIntervals,
+          allowShiftBackward: false,
+          maxEndTime: maxEndTime,
+        );
+        if (targetStart == null) {
+          return const [];
         }
+        reservedIntervals.add((start: targetStart, end: targetStart + duration));
+        commands.add(
+          DuplicateClipCommand(
+            track: track,
+            originalClip: clip,
+            targetStartTime: targetStart,
+          ),
+        );
       }
     }
 
-    if (commands.isEmpty) return;
+    if (commands.isEmpty) return const [];
 
     if (commands.length == 1) {
       executeCommand(commands.first);
       selectClip(commands.first.duplicatedClip.id);
-    } else {
-      executeCommand(
-        CompositeCommand(
-          commands,
-          description: 'Duplicate ${commands.length} clips',
-        ),
-      );
-      final newIds = commands.map((c) => c.duplicatedClip.id).toList();
-      _selectedClipIds.clear();
-      _selectedClipIds.addAll(newIds);
-      _primarySelectedClipId = newIds.last;
-      _anchorClipId = newIds.first;
-      notifyListeners();
+      return [commands.first.duplicatedClip];
     }
+
+    executeCommand(
+      CompositeCommand(
+        commands,
+        description: 'Duplicate ${commands.length} clips',
+      ),
+    );
+    final newClips = commands.map((c) => c.duplicatedClip).toList();
+    final newIds = newClips.map((c) => c.id).toList();
+    _selectedClipIds.clear();
+    _selectedClipIds.addAll(newIds);
+    _primarySelectedClipId = newIds.last;
+    _anchorClipId = newIds.first;
+    notifyListeners();
+    return newClips;
   }
 
   /// Backward-compatible alias for duplicating the selected clip(s).
@@ -1049,18 +1075,127 @@ class TimelineController extends ChangeNotifier {
   }) {
     final start = candidateStartTime ?? clip.timelineStartTime;
     final duration = candidateDuration ?? clip.timelineDuration;
-    final end = start + duration;
+    return TimelinePlacement.hasOverlap(
+      track,
+      start,
+      duration,
+      excludeClipId: excludeClipId ?? clip.id,
+    );
+  }
 
-    for (final existing in track.clips) {
-      if (existing.id == (excludeClipId ?? clip.id)) continue;
-      final existingStart = existing.timelineStartTime;
-      final existingEnd = existing.timelineStartTime + existing.timelineDuration;
+  /// Resolves a deterministic non-overlapping start time on [track] for a clip
+  /// of [duration] near [desiredStartTime], or `null` if none fits within bounds.
+  double? findNonOverlappingStartTime({
+    required TimelineTrack track,
+    required double desiredStartTime,
+    required double duration,
+    String? excludeClipId,
+    List<({double start, double end})> reservedIntervals = const [],
+    bool allowShiftBackward = false,
+    double maxEndTime = double.infinity,
+  }) {
+    return TimelinePlacement.findNonOverlappingStartTime(
+      track: track,
+      desiredStartTime: desiredStartTime,
+      duration: duration,
+      excludeClipId: excludeClipId,
+      reservedIntervals: reservedIntervals,
+      allowShiftBackward: allowShiftBackward,
+      maxEndTime: maxEndTime,
+    );
+  }
 
-      if (start < existingEnd - 0.001 && end > existingStart + 0.001) {
-        return true;
+  /// Inserts [asset] onto [targetTrack] at or near [desiredStartTime] without
+  /// overlapping existing clips, enforcing lock and compatibility guards.
+  /// Returns the inserted [TimelineClip], or `null` if rejected.
+  TimelineClip? insertAssetOnTrack(
+    MediaAsset asset,
+    TimelineTrack targetTrack, {
+    double? desiredStartTime,
+    bool snap = false,
+    double pixelsPerSecond = 100.0,
+    bool allowShiftBackward = true,
+    bool selectInserted = true,
+    double maxEndTime = double.infinity,
+  }) {
+    if (_project == null) return null;
+    if (targetTrack.isLocked) {
+      clearSnapGuide();
+      return null;
+    }
+    if (!isAssetCompatibleWithTrack(asset, targetTrack)) {
+      clearSnapGuide();
+      return null;
+    }
+
+    final double duration =
+        asset.durationSeconds > 0 ? asset.durationSeconds : 5.0;
+    double candidateStart =
+        (desiredStartTime ?? _playheadPosition).clamp(0.0, double.infinity);
+
+    if (snap && _isSnappingEnabled) {
+      candidateStart = snapToPlayheadOrClips(
+        candidateStart,
+        pixelsPerSecond: pixelsPerSecond,
+      );
+    }
+
+    final double? resolvedStart = findNonOverlappingStartTime(
+      track: targetTrack,
+      desiredStartTime: candidateStart,
+      duration: duration,
+      allowShiftBackward: allowShiftBackward,
+      maxEndTime: maxEndTime,
+    );
+    clearSnapGuide();
+    if (resolvedStart == null) return null;
+
+    final clip = TimelineClip(
+      id: const Uuid().v4(),
+      mediaAssetId: asset.id,
+      timelineStartTime: resolvedStart,
+      sourceStartTime: 0.0,
+      sourceDuration: duration,
+    );
+
+    executeCommand(AddClipCommand(track: targetTrack, clip: clip));
+    if (selectInserted) {
+      selectClip(clip.id);
+    }
+    return clip;
+  }
+
+  /// Inserts [asset] at or after the current playhead onto the first compatible
+  /// unlocked track matching the asset's primary track type (`audio` or `video`).
+  /// Returns the inserted [TimelineClip], or `null` if no valid track/placement exists.
+  TimelineClip? insertAssetAtPlayhead(
+    MediaAsset asset, {
+    bool selectInserted = true,
+    double maxEndTime = double.infinity,
+  }) {
+    if (_project == null) return null;
+    final String targetTrackType = asset.type == 'audio' ? 'audio' : 'video';
+
+    TimelineTrack? targetTrack;
+    for (final track in _project!.tracks) {
+      if (track.type == targetTrackType &&
+          !track.isLocked &&
+          isAssetCompatibleWithTrack(asset, track)) {
+        targetTrack = track;
+        break;
       }
     }
-    return false;
+    if (targetTrack == null) return null;
+
+    return insertAssetOnTrack(
+      asset,
+      targetTrack,
+      desiredStartTime: _playheadPosition,
+      snap: false,
+      allowShiftBackward: false,
+      selectInserted: selectInserted,
+      maxEndTime: maxEndTime,
+    );
   }
 
   /// Moves [clip] across tracks or within the same track.
