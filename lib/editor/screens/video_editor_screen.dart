@@ -688,89 +688,81 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     if (context.findAncestorWidgetOfExactType<TextField>() != null) {
       return true;
     }
+    if (context.findAncestorWidgetOfExactType<TextFormField>() != null) {
+      return true;
+    }
     return false;
+  }
+
+  Map<ShortcutActivator, VoidCallback> _buildShortcutBindings() {
+    final fps = (_currentProject?.exportSettings?.fps ?? 30).toDouble();
+    return {
+      const SingleActivator(LogicalKeyboardKey.keyO, control: true): () =>
+          _handleLoadProject(),
+      const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
+          _handleSaveProject(),
+      const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
+          _timelineController.undo(),
+      const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
+          _timelineController.redo(),
+      const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
+          _timelineController.splitSelectedClipAtPlayhead(),
+      const SingleActivator(LogicalKeyboardKey.keyD, control: true): () =>
+          _timelineController.duplicateSelectedClip(),
+      const SingleActivator(LogicalKeyboardKey.keyA, control: true): () =>
+          _timelineController.selectAllClips(),
+      const SingleActivator(LogicalKeyboardKey.escape): () =>
+          _timelineController.clearSelection(),
+      const SingleActivator(LogicalKeyboardKey.home): () =>
+          _playbackController.seek(0.0),
+      const SingleActivator(LogicalKeyboardKey.end): () =>
+          _playbackController.seek(
+            _playbackController.getTotalTimelineDuration(),
+          ),
+      const SingleActivator(LogicalKeyboardKey.space): _togglePlayback,
+      const SingleActivator(LogicalKeyboardKey.keyS): () =>
+          _timelineController.splitSelectedClipAtPlayhead(),
+      const SingleActivator(LogicalKeyboardKey.delete): () =>
+          _timelineController.deleteSelectedClip(),
+      const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+          _timelineController.stepFrame(-1, fps: fps),
+      const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+          _timelineController.stepFrame(1, fps: fps),
+      const SingleActivator(LogicalKeyboardKey.keyJ): () =>
+          _playbackController.seek(
+            (_timelineController.playheadPosition - 1.0).clamp(
+              0.0,
+              double.infinity,
+            ),
+          ),
+      const SingleActivator(LogicalKeyboardKey.keyK): () =>
+          _playbackController.pause(),
+      const SingleActivator(LogicalKeyboardKey.keyL): () =>
+          _playbackController.play(),
+    };
+  }
+
+  KeyEventResult _handleEditorKeyEvent(FocusNode node, KeyEvent event) {
+    if (_isTextInputFocused()) {
+      return KeyEventResult.ignored;
+    }
+
+    final bindings = _buildShortcutBindings();
+    for (final entry in bindings.entries) {
+      if (entry.key.accepts(event, HardwareKeyboard.instance)) {
+        entry.value();
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
   }
 
   @override
   Widget build(BuildContext context) {
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.keyO, control: true): () =>
-            _handleLoadProject(),
-        const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
-            _handleSaveProject(),
-        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
-            _timelineController.undo(),
-        const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
-            _timelineController.redo(),
-        const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
-            _timelineController.splitSelectedClipAtPlayhead(),
-        const SingleActivator(LogicalKeyboardKey.keyD, control: true): () =>
-            _timelineController.duplicateSelectedClip(),
-        const SingleActivator(LogicalKeyboardKey.keyA, control: true): () {
-          if (!_isTextInputFocused()) {
-            _timelineController.selectAllClips();
-          }
-        },
-        const SingleActivator(LogicalKeyboardKey.escape): () {
-          if (!_isTextInputFocused()) {
-            _timelineController.clearSelection();
-          }
-        },
-        const SingleActivator(LogicalKeyboardKey.home): () =>
-            _playbackController.seek(0.0),
-        const SingleActivator(LogicalKeyboardKey.end): () =>
-            _playbackController.seek(
-              _playbackController.getTotalTimelineDuration(),
-            ),
-
-        // Shortcuts guarded against text field focus:
-        const SingleActivator(LogicalKeyboardKey.space): () {
-          if (!_isTextInputFocused()) _togglePlayback();
-        },
-        const SingleActivator(LogicalKeyboardKey.keyS): () {
-          if (!_isTextInputFocused()) {
-            _timelineController.splitSelectedClipAtPlayhead();
-          }
-        },
-        const SingleActivator(LogicalKeyboardKey.delete): () {
-          if (!_isTextInputFocused()) {
-            _timelineController.deleteSelectedClip();
-          }
-        },
-        const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
-          if (!_isTextInputFocused()) {
-            final fps = (_currentProject?.exportSettings?.fps ?? 30).toDouble();
-            _timelineController.stepFrame(-1, fps: fps);
-          }
-        },
-        const SingleActivator(LogicalKeyboardKey.arrowRight): () {
-          if (!_isTextInputFocused()) {
-            final fps = (_currentProject?.exportSettings?.fps ?? 30).toDouble();
-            _timelineController.stepFrame(1, fps: fps);
-          }
-        },
-        const SingleActivator(LogicalKeyboardKey.keyJ): () {
-          if (!_isTextInputFocused()) {
-            _playbackController.seek(
-              (_timelineController.playheadPosition - 1.0).clamp(
-                0.0,
-                double.infinity,
-              ),
-            );
-          }
-        },
-        const SingleActivator(LogicalKeyboardKey.keyK): () {
-          if (!_isTextInputFocused()) {
-            _playbackController.pause();
-          }
-        },
-        const SingleActivator(LogicalKeyboardKey.keyL): () {
-          if (!_isTextInputFocused()) {
-            _playbackController.play();
-          }
-        },
-      },
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _handleEditorKeyEvent,
       child: Focus(
         focusNode: _editorFocusNode,
         autofocus: true,

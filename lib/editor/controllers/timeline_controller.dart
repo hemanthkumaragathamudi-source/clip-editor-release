@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
@@ -39,6 +40,11 @@ class TimelineController extends ChangeNotifier {
   final Map<String, _DragGroupItem> _dragGroupItems = {};
   double _dragCumulativeDeltaSeconds = 0.0;
   bool _isGroupMoveActive = false;
+
+  // Transient state for coalesced property editing (sliders / text inputs)
+  TimelineTrack? _propertyEditTrack;
+  TimelineClip? _propertyEditInitialClip;
+  String? _propertyEditSessionKey;
 
   // Settings
   static const double minZoom = 0.1;
@@ -114,6 +120,15 @@ class TimelineController extends ChangeNotifier {
     return _dragCurrentClip != null && _dragCurrentClip!.id == clipId;
   }
 
+  /// Returns whether a coalesced property-edit session is currently open.
+  bool get isEditingProperties => _propertyEditInitialClip != null;
+
+  void _clearPropertyEditState() {
+    _propertyEditTrack = null;
+    _propertyEditInitialClip = null;
+    _propertyEditSessionKey = null;
+  }
+
   void setProject(EditorProject project) {
     _project = project;
     history.clear();
@@ -129,6 +144,7 @@ class TimelineController extends ChangeNotifier {
     _dragGroupItems.clear();
     _dragCumulativeDeltaSeconds = 0.0;
     _isGroupMoveActive = false;
+    _clearPropertyEditState();
     clearSnapGuide();
     notifyListeners();
   }
@@ -172,6 +188,7 @@ class TimelineController extends ChangeNotifier {
     bool toggle = false,
     bool range = false,
   }) {
+    commitPropertyEdit(notify: false);
     if (clipId == null) {
       clearSelection();
       return;
@@ -249,6 +266,7 @@ class TimelineController extends ChangeNotifier {
 
   /// Selects all clips on all unlocked tracks in the project (Ctrl+A).
   void selectAllClips() {
+    commitPropertyEdit(notify: false);
     if (_project == null) return;
     _selectedClipIds.clear();
     for (final track in _project!.tracks) {
@@ -268,11 +286,13 @@ class TimelineController extends ChangeNotifier {
   }
 
   void executeCommand(TimelineCommand command) {
+    commitPropertyEdit(notify: false);
     history.execute(command);
     notifyListeners();
   }
 
   void startClipDrag(TimelineClip clip, {bool isMoveGesture = false}) {
+    commitPropertyEdit(notify: false);
     final track = getTrackForClip(clip);
     if (track?.isLocked == true) return;
     _dragInitialClip = clip.copyWith();
@@ -619,6 +639,7 @@ class TimelineController extends ChangeNotifier {
   }
 
   void undo() {
+    commitPropertyEdit(notify: false);
     if (history.canUndo) {
       history.undo();
       _reconcileSelection();
@@ -627,6 +648,7 @@ class TimelineController extends ChangeNotifier {
   }
 
   void redo() {
+    commitPropertyEdit(notify: false);
     if (history.canRedo) {
       history.redo();
       _reconcileSelection();
@@ -877,8 +899,104 @@ class TimelineController extends ChangeNotifier {
     }
   }
 
+  /// Begins a coalesced property-edit session for [clip] identified by optional [sessionKey].
+  /// Any open session for a different clip or control is committed first.
+  void beginPropertyEdit(TimelineClip clip, {String? sessionKey}) {
+    if (_propertyEditInitialClip != null) {
+      final bool sameTarget =
+          _propertyEditInitialClip!.id == clip.id &&
+          _propertyEditSessionKey == sessionKey;
+      if (sameTarget) return;
+      commitPropertyEdit(notify: false);
+    }
+
+    final track = getTrackForClip(clip);
+    if (track == null || track.isLocked) return;
+
+    final index = track.clips.indexWhere((c) => c.id == clip.id);
+    if (index == -1) return;
+
+    _propertyEditTrack = track;
+    _propertyEditInitialClip = track.clips[index].copyWith();
+    _propertyEditSessionKey = sessionKey;
+  }
+
+  /// Applies a live property change to [updatedClip] without pushing an undo entry yet.
+  /// Call [commitPropertyEdit] when the continuous interaction finishes.
+  void previewClipProperties(TimelineClip updatedClip, {String? sessionKey}) {
+    if (_propertyEditInitialClip == null ||
+        _propertyEditInitialClip!.id != updatedClip.id ||
+        _propertyEditSessionKey != sessionKey) {
+      beginPropertyEdit(updatedClip, sessionKey: sessionKey);
+    }
+
+    final track = _propertyEditTrack;
+    if (track == null || track.isLocked) return;
+
+    final index = track.clips.indexWhere((c) => c.id == updatedClip.id);
+    if (index == -1) return;
+
+    track.clips[index] = updatedClip;
+    notifyListeners();
+  }
+
+  /// Commits an active property-edit session as a single [UpdateClipCommand] if the clip changed.
+  /// Returns `true` when an undo entry was created.
+  bool commitPropertyEdit({String? sessionKey, bool notify = true}) {
+    final track = _propertyEditTrack;
+    final initial = _propertyEditInitialClip;
+    final activeKey = _propertyEditSessionKey;
+    if (track == null || initial == null) return false;
+    if (sessionKey != null && activeKey != sessionKey) return false;
+
+    _clearPropertyEditState();
+
+    if (track.isLocked) {
+      if (notify) notifyListeners();
+      return false;
+    }
+
+    final index = track.clips.indexWhere((c) => c.id == initial.id);
+    if (index == -1) {
+      if (notify) notifyListeners();
+      return false;
+    }
+
+    final current = track.clips[index];
+    final bool changed =
+        jsonEncode(initial.toJson()) != jsonEncode(current.toJson());
+    if (changed) {
+      history.execute(
+        UpdateClipCommand(
+          track: track,
+          originalClip: initial,
+          updatedClip: current,
+        ),
+      );
+    }
+
+    if (notify) notifyListeners();
+    return changed;
+  }
+
+  /// Reverts an active uncommitted property-edit session without pushing an undo entry.
+  void cancelPropertyEdit({bool notify = true}) {
+    final track = _propertyEditTrack;
+    final initial = _propertyEditInitialClip;
+    _clearPropertyEditState();
+
+    if (track != null && initial != null) {
+      final index = track.clips.indexWhere((c) => c.id == initial.id);
+      if (index != -1) {
+        track.clips[index] = initial;
+      }
+    }
+    if (notify) notifyListeners();
+  }
+
   /// Updates properties on the selected clip using [UpdateClipCommand] to preserve undo/redo.
   void updateClipProperties(TimelineClip updatedClip) {
+    commitPropertyEdit(notify: false);
     final track = getTrackForSelectedClip();
     final current = getSelectedClip();
     if (track == null || current == null || track.isLocked) return;
@@ -1099,6 +1217,7 @@ class TimelineController extends ChangeNotifier {
   }
 
   void clearSelection() {
+    commitPropertyEdit(notify: false);
     if (_selectedClipIds.isNotEmpty || _primarySelectedClipId != null || _anchorClipId != null) {
       _selectedClipIds.clear();
       _primarySelectedClipId = null;

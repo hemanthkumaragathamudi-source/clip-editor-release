@@ -17,10 +17,36 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
   TextEditingController? _textOverlayController;
   TextEditingController? _captionTextController;
   TextEditingController? _projectNameController;
+  final FocusNode _textOverlayFocusNode = FocusNode(debugLabel: 'TextOverlayField');
+  final FocusNode _captionFocusNode = FocusNode(debugLabel: 'CaptionTextField');
   String? _lastTrackedClipId;
 
   @override
+  void initState() {
+    super.initState();
+    _textOverlayFocusNode.addListener(_onTextOverlayFocusChanged);
+    _captionFocusNode.addListener(_onCaptionFocusChanged);
+  }
+
+  void _onTextOverlayFocusChanged() {
+    if (!_textOverlayFocusNode.hasFocus) {
+      widget.controller.commitPropertyEdit(sessionKey: 'text_content');
+    }
+  }
+
+  void _onCaptionFocusChanged() {
+    if (!_captionFocusNode.hasFocus) {
+      widget.controller.commitPropertyEdit(sessionKey: 'caption_text');
+    }
+  }
+
+  @override
   void dispose() {
+    widget.controller.commitPropertyEdit(notify: false);
+    _textOverlayFocusNode.removeListener(_onTextOverlayFocusChanged);
+    _captionFocusNode.removeListener(_onCaptionFocusChanged);
+    _textOverlayFocusNode.dispose();
+    _captionFocusNode.dispose();
     _textOverlayController?.dispose();
     _captionTextController?.dispose();
     _projectNameController?.dispose();
@@ -38,7 +64,27 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
       _captionTextController = TextEditingController(
         text: selectedClip.captionConfig?.text ?? '',
       );
-    } else if (selectedClip == null) {
+    } else if (selectedClip != null) {
+      final overlayText = selectedClip.textConfig?.text ?? '';
+      if (_textOverlayController != null &&
+          _textOverlayController!.text != overlayText &&
+          !_textOverlayFocusNode.hasFocus) {
+        _textOverlayController!.value = TextEditingValue(
+          text: overlayText,
+          selection: TextSelection.collapsed(offset: overlayText.length),
+        );
+      }
+
+      final captionText = selectedClip.captionConfig?.text ?? '';
+      if (_captionTextController != null &&
+          _captionTextController!.text != captionText &&
+          !_captionFocusNode.hasFocus) {
+        _captionTextController!.value = TextEditingValue(
+          text: captionText,
+          selection: TextSelection.collapsed(offset: captionText.length),
+        );
+      }
+    } else {
       _lastTrackedClipId = null;
     }
 
@@ -267,7 +313,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         -1.0,
         1.0,
         track.isLocked,
-        (val) => widget.controller.updateClipProperties(clip.copyWith(posX: val)),
+        clip,
+        (val) => clip.copyWith(posX: val),
       ),
       _buildSliderRow(
         'Position Y',
@@ -275,7 +322,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         -1.0,
         1.0,
         track.isLocked,
-        (val) => widget.controller.updateClipProperties(clip.copyWith(posY: val)),
+        clip,
+        (val) => clip.copyWith(posY: val),
       ),
       _buildSliderRow(
         'Scale',
@@ -283,7 +331,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         0.1,
         3.0,
         track.isLocked,
-        (val) => widget.controller.updateClipProperties(clip.copyWith(scale: val)),
+        clip,
+        (val) => clip.copyWith(scale: val),
       ),
       _buildSliderRow(
         'Rotation',
@@ -291,7 +340,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         -180.0,
         180.0,
         track.isLocked,
-        (val) => widget.controller.updateClipProperties(clip.copyWith(rotation: val)),
+        clip,
+        (val) => clip.copyWith(rotation: val),
       ),
       _buildSliderRow(
         'Opacity',
@@ -299,7 +349,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         0.0,
         1.0,
         track.isLocked,
-        (val) => widget.controller.updateClipProperties(clip.copyWith(opacity: val)),
+        clip,
+        (val) => clip.copyWith(opacity: val),
       ),
       const SizedBox(height: 12),
       _buildSectionHeader('Playback & Audio'),
@@ -309,9 +360,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         0.25,
         2.0,
         track.isLocked,
-        (val) => widget.controller.updateClipProperties(
-          clip.copyWith(playbackSpeed: val),
-        ),
+        clip,
+        (val) => clip.copyWith(playbackSpeed: val),
       ),
       _buildSliderRow(
         'Volume',
@@ -319,7 +369,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         0.0,
         1.0,
         track.isLocked,
-        (val) => widget.controller.updateClipProperties(clip.copyWith(volume: val)),
+        clip,
+        (val) => clip.copyWith(volume: val),
       ),
     ];
   }
@@ -347,7 +398,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         0.0,
         1.0,
         track.isLocked,
-        (val) => widget.controller.updateClipProperties(clip.copyWith(volume: val)),
+        clip,
+        (val) => clip.copyWith(volume: val),
       ),
       SwitchListTile(
         title: const Text('Mute', style: TextStyle(fontSize: 12)),
@@ -366,9 +418,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         0.0,
         5.0,
         track.isLocked,
-        (val) => widget.controller.updateClipProperties(
-          clip.copyWith(fadeInSeconds: val),
-        ),
+        clip,
+        (val) => clip.copyWith(fadeInSeconds: val),
       ),
       _buildSliderRow(
         'Fade Out',
@@ -376,9 +427,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         0.0,
         5.0,
         track.isLocked,
-        (val) => widget.controller.updateClipProperties(
-          clip.copyWith(fadeOutSeconds: val),
-        ),
+        clip,
+        (val) => clip.copyWith(fadeOutSeconds: val),
       ),
     ];
   }
@@ -394,6 +444,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
       _buildSectionHeader('Caption Content'),
       TextField(
         controller: _captionTextController,
+        focusNode: _captionFocusNode,
         enabled: !track.isLocked,
         maxLines: 2,
         decoration: const InputDecoration(
@@ -402,15 +453,21 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
           hintText: 'Enter caption text',
         ),
         onChanged: (val) {
-          widget.controller.updateClipProperties(
-            clip.copyWith(
+          final currentClip = widget.controller.getSelectedClip() ?? clip;
+          final currentConfig = currentClip.captionConfig ?? captionConfig;
+          widget.controller.previewClipProperties(
+            currentClip.copyWith(
               captionConfig: CaptionSegment(
                 text: val,
-                startOffset: captionConfig.startOffset,
-                duration: duration,
+                startOffset: currentConfig.startOffset,
+                duration: currentClip.timelineDuration,
               ),
             ),
+            sessionKey: 'caption_text',
           );
+        },
+        onEditingComplete: () {
+          widget.controller.commitPropertyEdit(sessionKey: 'caption_text');
         },
       ),
       const SizedBox(height: 12),
@@ -425,9 +482,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         0.0,
         (startTime + 60.0).clamp(60.0, double.infinity),
         track.isLocked,
-        (val) => widget.controller.updateClipProperties(
-          clip.copyWith(timelineStartTime: val),
-        ),
+        clip,
+        (val) => clip.copyWith(timelineStartTime: val),
       ),
       _buildSliderRow(
         'Duration',
@@ -435,14 +491,13 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         0.2,
         30.0,
         track.isLocked,
-        (val) => widget.controller.updateClipProperties(
-          clip.copyWith(
-            sourceDuration: val,
-            captionConfig: CaptionSegment(
-              text: captionConfig.text,
-              startOffset: captionConfig.startOffset,
-              duration: val,
-            ),
+        clip,
+        (val) => clip.copyWith(
+          sourceDuration: val,
+          captionConfig: CaptionSegment(
+            text: captionConfig.text,
+            startOffset: captionConfig.startOffset,
+            duration: val,
           ),
         ),
       ),
@@ -456,6 +511,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
       _buildSectionHeader('Text Content'),
       TextField(
         controller: _textOverlayController,
+        focusNode: _textOverlayFocusNode,
         enabled: !track.isLocked,
         maxLines: 2,
         decoration: const InputDecoration(
@@ -464,9 +520,15 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
           hintText: 'Enter overlay text',
         ),
         onChanged: (val) {
-          widget.controller.updateClipProperties(
-            clip.copyWith(textConfig: textConfig.copyWith(text: val)),
+          final currentClip = widget.controller.getSelectedClip() ?? clip;
+          final currentConfig = currentClip.textConfig ?? textConfig;
+          widget.controller.previewClipProperties(
+            currentClip.copyWith(textConfig: currentConfig.copyWith(text: val)),
+            sessionKey: 'text_content',
           );
+        },
+        onEditingComplete: () {
+          widget.controller.commitPropertyEdit(sessionKey: 'text_content');
         },
       ),
       const SizedBox(height: 12),
@@ -508,9 +570,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         12.0,
         72.0,
         track.isLocked,
-        (val) => widget.controller.updateClipProperties(
-          clip.copyWith(textConfig: textConfig.copyWith(fontSize: val)),
-        ),
+        clip,
+        (val) => clip.copyWith(textConfig: textConfig.copyWith(fontSize: val)),
       ),
       const SizedBox(height: 8),
       _buildPropertyRow('Color Hex', textConfig.colorHex),
@@ -547,9 +608,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         0.0,
         1.0,
         track.isLocked,
-        (val) => widget.controller.updateClipProperties(
-          clip.copyWith(textConfig: textConfig.copyWith(xPos: val)),
-        ),
+        clip,
+        (val) => clip.copyWith(textConfig: textConfig.copyWith(xPos: val)),
       ),
       _buildSliderRow(
         'Position Y',
@@ -557,9 +617,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         0.0,
         1.0,
         track.isLocked,
-        (val) => widget.controller.updateClipProperties(
-          clip.copyWith(textConfig: textConfig.copyWith(yPos: val)),
-        ),
+        clip,
+        (val) => clip.copyWith(textConfig: textConfig.copyWith(yPos: val)),
       ),
     ];
   }
@@ -646,9 +705,11 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
     double min,
     double max,
     bool isLocked,
-    ValueChanged<double> onChanged,
+    TimelineClip clip,
+    TimelineClip Function(double) buildUpdatedClip,
   ) {
     final clampedVal = value.clamp(min, max);
+    final sessionKey = 'slider_$label';
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2.0),
       child: Column(
@@ -680,7 +741,23 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
               value: clampedVal,
               min: min,
               max: max,
-              onChanged: isLocked ? null : onChanged,
+              onChangeStart: isLocked
+                  ? null
+                  : (_) => widget.controller.beginPropertyEdit(
+                        clip,
+                        sessionKey: sessionKey,
+                      ),
+              onChanged: isLocked
+                  ? null
+                  : (val) => widget.controller.previewClipProperties(
+                        buildUpdatedClip(val),
+                        sessionKey: sessionKey,
+                      ),
+              onChangeEnd: isLocked
+                  ? null
+                  : (_) => widget.controller.commitPropertyEdit(
+                        sessionKey: sessionKey,
+                      ),
             ),
           ),
         ],
