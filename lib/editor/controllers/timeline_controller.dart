@@ -1,8 +1,21 @@
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 import '../models/project_models.dart';
 import 'command_history.dart';
 import '../models/timeline_command.dart';
+
+class _DragGroupItem {
+  final TimelineTrack track;
+  final TimelineClip initialClip;
+  TimelineClip currentClip;
+
+  _DragGroupItem({
+    required this.track,
+    required this.initialClip,
+    required this.currentClip,
+  });
+}
 
 class TimelineController extends ChangeNotifier {
   EditorProject? _project;
@@ -23,6 +36,9 @@ class TimelineController extends ChangeNotifier {
   // Transient state for dragging
   TimelineClip? _dragInitialClip;
   TimelineClip? _dragCurrentClip;
+  final Map<String, _DragGroupItem> _dragGroupItems = {};
+  double _dragCumulativeDeltaSeconds = 0.0;
+  bool _isGroupMoveActive = false;
 
   // Settings
   static const double minZoom = 0.1;
@@ -80,6 +96,24 @@ class TimelineController extends ChangeNotifier {
 
   TimelineClip? get dragCurrentClip => _dragCurrentClip;
 
+  /// Returns the active drag or trim preview clip for [clipId], or `null` if not actively dragged.
+  TimelineClip? getDragPreviewClip(String clipId) {
+    final groupItem = _dragGroupItems[clipId];
+    if (groupItem != null) {
+      return groupItem.currentClip;
+    }
+    if (_dragCurrentClip != null && _dragCurrentClip!.id == clipId) {
+      return _dragCurrentClip;
+    }
+    return null;
+  }
+
+  /// Returns whether [clipId] is currently part of an active drag or trim gesture.
+  bool isClipBeingDragged(String clipId) {
+    if (_dragGroupItems.containsKey(clipId)) return true;
+    return _dragCurrentClip != null && _dragCurrentClip!.id == clipId;
+  }
+
   void setProject(EditorProject project) {
     _project = project;
     history.clear();
@@ -90,6 +124,12 @@ class TimelineController extends ChangeNotifier {
     _selectedClipIds.clear();
     _primarySelectedClipId = null;
     _anchorClipId = null;
+    _dragInitialClip = null;
+    _dragCurrentClip = null;
+    _dragGroupItems.clear();
+    _dragCumulativeDeltaSeconds = 0.0;
+    _isGroupMoveActive = false;
+    clearSnapGuide();
     notifyListeners();
   }
 
@@ -232,11 +272,42 @@ class TimelineController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void startClipDrag(TimelineClip clip) {
+  void startClipDrag(TimelineClip clip, {bool isMoveGesture = false}) {
     final track = getTrackForClip(clip);
     if (track?.isLocked == true) return;
     _dragInitialClip = clip.copyWith();
     _dragCurrentClip = clip.copyWith();
+    _dragCumulativeDeltaSeconds = 0.0;
+    _dragGroupItems.clear();
+    _isGroupMoveActive = isMoveGesture;
+
+    if (isMoveGesture && track != null) {
+      final bool useMulti =
+          isClipSelected(clip.id) && _selectedClipIds.length > 1;
+      if (useMulti && _project != null) {
+        for (final t in _project!.tracks) {
+          if (t.isLocked) continue;
+          for (final c in t.clips) {
+            if (_selectedClipIds.contains(c.id)) {
+              _dragGroupItems[c.id] = _DragGroupItem(
+                track: t,
+                initialClip: c.copyWith(),
+                currentClip: c.copyWith(),
+              );
+            }
+          }
+        }
+      }
+      if (!_dragGroupItems.containsKey(clip.id)) {
+        _dragGroupItems[clip.id] = _DragGroupItem(
+          track: track,
+          initialClip: clip.copyWith(),
+          currentClip: clip.copyWith(),
+        );
+      }
+    }
+
+    clearSnapGuide();
     notifyListeners();
   }
 
@@ -245,14 +316,237 @@ class TimelineController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Updates an active clip move (single or multi-clip group) using incremental [deltaSeconds]
+  /// accumulated onto the raw gesture offset from drag start, applying dual-edge snapping and
+  /// overlap-safe bounds across all affected unlocked tracks.
+  void moveClipDragByDelta(
+    double deltaSeconds, {
+    double pixelsPerSecond = 100.0,
+  }) {
+    if (_dragInitialClip == null || _dragGroupItems.isEmpty) return;
+
+    _dragCumulativeDeltaSeconds += deltaSeconds;
+    final items = _dragGroupItems.values.toList();
+
+    double minGroupStart = double.infinity;
+    double maxGroupEnd = -double.infinity;
+    final movedIds = <String>{};
+    for (final item in items) {
+      movedIds.add(item.initialClip.id);
+      if (item.initialClip.timelineStartTime < minGroupStart) {
+        minGroupStart = item.initialClip.timelineStartTime;
+      }
+      if (item.initialClip.timelineEndTime > maxGroupEnd) {
+        maxGroupEnd = item.initialClip.timelineEndTime;
+      }
+    }
+
+    final double minDelta = -minGroupStart;
+    final double rawDelta = _dragCumulativeDeltaSeconds < minDelta
+        ? minDelta
+        : _dragCumulativeDeltaSeconds;
+
+    double candidateDelta = rawDelta;
+    double? activeSnap;
+    if (_isSnappingEnabled) {
+      final snapped = _snapGroupDelta(
+        rawDelta: rawDelta,
+        minGroupStart: minGroupStart,
+        maxGroupEnd: maxGroupEnd,
+        excludeClipIds: movedIds,
+        pixelsPerSecond: pixelsPerSecond,
+      );
+      candidateDelta = snapped.delta;
+      activeSnap = snapped.snapTime;
+    }
+
+    final double resolvedDelta = _resolveNonOverlappingDelta(
+      desiredDelta: candidateDelta,
+      minDelta: minDelta,
+      items: items,
+    );
+
+    if (activeSnap != null && (resolvedDelta - candidateDelta).abs() > 0.001) {
+      activeSnap = null;
+    }
+    _updateSnapGuide(activeSnap);
+
+    for (final item in items) {
+      double newStart = item.initialClip.timelineStartTime + resolvedDelta;
+      if (newStart < 0.0) newStart = 0.0;
+      item.currentClip = item.initialClip.copyWith(timelineStartTime: newStart);
+      if (item.initialClip.id == _dragInitialClip!.id) {
+        _dragCurrentClip = item.currentClip;
+      }
+    }
+
+    notifyListeners();
+  }
+
+  /// Updates an active left-edge trim using incremental [deltaSeconds] accumulated
+  /// from the original clip start, preventing sticky snap lockup while enforcing
+  /// adjacent-clip and source media bounds.
+  void trimStartByDelta(
+    double deltaSeconds, {
+    double pixelsPerSecond = 100.0,
+  }) {
+    final initial = _dragInitialClip;
+    if (initial == null) return;
+    final track = getTrackForClip(initial);
+    if (track == null || track.isLocked) return;
+
+    _dragCumulativeDeltaSeconds += deltaSeconds;
+    final double speed = initial.playbackSpeed > 0 ? initial.playbackSpeed : 1.0;
+    final bounds = getAdjacentClipBounds(track, initial);
+    final double minTimelineStart = bounds.minStartTime;
+
+    final double minTimelineDelta = math.max(
+      minTimelineStart - initial.timelineStartTime,
+      -initial.sourceStartTime / speed,
+    );
+    final double maxTimelineDelta = (initial.sourceDuration - 0.1) / speed;
+    if (minTimelineDelta > maxTimelineDelta) return;
+
+    final double rawNewStart =
+        initial.timelineStartTime + _dragCumulativeDeltaSeconds;
+    double candidateStart = rawNewStart;
+    if (_isSnappingEnabled) {
+      candidateStart = snapToPlayheadOrClips(
+        rawNewStart,
+        pixelsPerSecond: pixelsPerSecond,
+        excludeClipIds: {initial.id},
+      );
+    } else {
+      clearSnapGuide();
+    }
+
+    final double minStart = initial.timelineStartTime + minTimelineDelta;
+    final double maxStart = initial.timelineStartTime + maxTimelineDelta;
+    final double finalStart = candidateStart.clamp(minStart, maxStart);
+
+    if (_activeSnapTime != null && (finalStart - _activeSnapTime!).abs() > 0.001) {
+      _updateSnapGuide(null);
+    }
+
+    final double actualDelta = finalStart - initial.timelineStartTime;
+    final double sourceDelta = actualDelta * speed;
+    final double newSourceStart =
+        (initial.sourceStartTime + sourceDelta).clamp(0.0, double.infinity);
+    final double newDuration =
+        (initial.sourceDuration - sourceDelta).clamp(0.1, double.infinity);
+
+    _dragCurrentClip = initial.copyWith(
+      timelineStartTime: finalStart,
+      sourceStartTime: newSourceStart,
+      sourceDuration: newDuration,
+    );
+    notifyListeners();
+  }
+
+  /// Updates an active right-edge trim using incremental [deltaSeconds] accumulated
+  /// from the original clip end, preventing sticky snap lockup while enforcing
+  /// adjacent-clip and source media bounds.
+  void trimEndByDelta(
+    double deltaSeconds, {
+    double pixelsPerSecond = 100.0,
+  }) {
+    final initial = _dragInitialClip;
+    if (initial == null) return;
+    final track = getTrackForClip(initial);
+    if (track == null || track.isLocked) return;
+
+    _dragCumulativeDeltaSeconds += deltaSeconds;
+    final double speed = initial.playbackSpeed > 0 ? initial.playbackSpeed : 1.0;
+    final double maxSourceDuration = getMaxSourceDuration(initial);
+    final bounds = getAdjacentClipBounds(track, initial);
+    final double maxTimelineEnd = bounds.maxEndTime;
+
+    final double initialEnd = initial.timelineStartTime + initial.timelineDuration;
+    final double rawNewEnd = initialEnd + _dragCumulativeDeltaSeconds;
+
+    double candidateEnd = rawNewEnd;
+    if (_isSnappingEnabled) {
+      candidateEnd = snapToPlayheadOrClips(
+        rawNewEnd,
+        pixelsPerSecond: pixelsPerSecond,
+        excludeClipIds: {initial.id},
+      );
+    } else {
+      clearSnapGuide();
+    }
+
+    final double maxAllowedSourceDuration =
+        maxSourceDuration - initial.sourceStartTime;
+    final double maxAllowedTimelineBySource =
+        maxAllowedSourceDuration / speed;
+    final double maxAllowedTimelineByNextClip =
+        maxTimelineEnd - initial.timelineStartTime;
+    final double maxAllowedTimelineDuration = math.min(
+      maxAllowedTimelineBySource,
+      maxAllowedTimelineByNextClip,
+    );
+    final double minTimelineDuration = 0.1 / speed;
+    if (maxAllowedTimelineDuration < minTimelineDuration) return;
+
+    final double minEnd = initial.timelineStartTime + minTimelineDuration;
+    final double maxEnd =
+        initial.timelineStartTime + maxAllowedTimelineDuration;
+    final double finalEnd = candidateEnd.clamp(minEnd, maxEnd);
+
+    if (_activeSnapTime != null && (finalEnd - _activeSnapTime!).abs() > 0.001) {
+      _updateSnapGuide(null);
+    }
+
+    final double newTimelineDuration = finalEnd - initial.timelineStartTime;
+    final double newSourceDuration = newTimelineDuration * speed;
+
+    _dragCurrentClip = initial.copyWith(
+      sourceDuration: newSourceDuration,
+    );
+    notifyListeners();
+  }
+
   void endClipDrag(TimelineTrack track) {
     if (track.isLocked) {
       _dragInitialClip = null;
       _dragCurrentClip = null;
+      _dragGroupItems.clear();
+      _dragCumulativeDeltaSeconds = 0.0;
+      _isGroupMoveActive = false;
+      clearSnapGuide();
       notifyListeners();
       return;
     }
-    if (_dragInitialClip != null && _dragCurrentClip != null) {
+
+    if (_isGroupMoveActive && _dragGroupItems.isNotEmpty) {
+      final commands = <MoveClipCommand>[];
+      for (final item in _dragGroupItems.values) {
+        if (item.track.isLocked) continue;
+        final double diff = (item.currentClip.timelineStartTime -
+                item.initialClip.timelineStartTime)
+            .abs();
+        if (diff > 1e-6) {
+          commands.add(
+            MoveClipCommand(
+              track: item.track,
+              originalClip: item.initialClip,
+              newTimelineStartTime: item.currentClip.timelineStartTime,
+            ),
+          );
+        }
+      }
+
+      if (commands.length == 1) {
+        history.execute(commands.first);
+      } else if (commands.length > 1) {
+        history.execute(
+          CompositeCommand(
+            commands,
+            description: 'Move ${commands.length} clips',
+          ),
+        );
+      }
+    } else if (_dragInitialClip != null && _dragCurrentClip != null) {
       bool timelineChanged =
           _dragInitialClip!.timelineStartTime !=
           _dragCurrentClip!.timelineStartTime;
@@ -278,8 +572,13 @@ class TimelineController extends ChangeNotifier {
         history.execute(command);
       }
     }
+
     _dragInitialClip = null;
     _dragCurrentClip = null;
+    _dragGroupItems.clear();
+    _dragCumulativeDeltaSeconds = 0.0;
+    _isGroupMoveActive = false;
+    clearSnapGuide();
     notifyListeners();
   }
 
@@ -883,16 +1182,22 @@ class TimelineController extends ChangeNotifier {
     return closestSnap ?? time;
   }
 
-  double snapToPlayheadOrClips(double time, {double thresholdPixels = 10.0}) {
+  double snapToPlayheadOrClips(
+    double time, {
+    double thresholdPixels = 10.0,
+    double pixelsPerSecond = 100.0,
+    Set<String>? excludeClipIds,
+  }) {
     if (_project == null || !_isSnappingEnabled) {
       _updateSnapGuide(null);
       return time;
     }
 
     // Convert pixel threshold to seconds based on current zoom
-    const double pixelsPerSecond = 100.0;
+    final double effectivePps =
+        (pixelsPerSecond > 0 ? pixelsPerSecond : 100.0) * zoomLevel;
     final double thresholdSeconds =
-        thresholdPixels / (zoomLevel * pixelsPerSecond);
+        effectivePps > 0 ? (thresholdPixels / effectivePps) : 0.1;
 
     double? closestSnap;
     double minDistance = double.infinity;
@@ -905,14 +1210,17 @@ class TimelineController extends ChangeNotifier {
       }
     }
 
-    // Snap to playhead
+    // Snap to timeline start and playhead
+    checkSnap(0.0);
     checkSnap(_playheadPosition);
 
     // Snap to clip boundaries
     for (var track in _project!.tracks) {
       for (var clip in track.clips) {
-        // Skip checking snap to the clip being dragged itself to avoid weird snapping to itself
-        if (_dragInitialClip != null && clip.id == _dragInitialClip!.id) {
+        // Skip checking snap to dragged clips to avoid snapping to themselves
+        if ((_dragInitialClip != null && clip.id == _dragInitialClip!.id) ||
+            _dragGroupItems.containsKey(clip.id) ||
+            (excludeClipIds != null && excludeClipIds.contains(clip.id))) {
           continue;
         }
         checkSnap(clip.timelineStartTime);
@@ -922,6 +1230,152 @@ class TimelineController extends ChangeNotifier {
 
     _updateSnapGuide(closestSnap);
     return closestSnap ?? time;
+  }
+
+  /// Evaluates dual-edge magnetic snapping for a dragged clip or multi-clip group.
+  /// Checks both [minGroupStart] (leading edge) and [maxGroupEnd] (trailing edge) against
+  /// `0.0`, the playhead, and non-moving clip boundaries, returning the closest snap delta.
+  ({double delta, double? snapTime}) _snapGroupDelta({
+    required double rawDelta,
+    required double minGroupStart,
+    required double maxGroupEnd,
+    required Set<String> excludeClipIds,
+    double thresholdPixels = 10.0,
+    double pixelsPerSecond = 100.0,
+  }) {
+    if (_project == null || !_isSnappingEnabled) {
+      return (delta: rawDelta, snapTime: null);
+    }
+
+    final double effectivePps =
+        (pixelsPerSecond > 0 ? pixelsPerSecond : 100.0) * zoomLevel;
+    final double thresholdSeconds =
+        effectivePps > 0 ? (thresholdPixels / effectivePps) : 0.1;
+
+    final double rawLeading = minGroupStart + rawDelta;
+    final double rawTrailing = maxGroupEnd + rawDelta;
+    final double minDelta = -minGroupStart;
+
+    double? bestDelta;
+    double? bestSnapTime;
+    double minDistance = double.infinity;
+
+    void checkTarget(double target) {
+      // 1. Check leading edge snap
+      final double leadDist = (rawLeading - target).abs();
+      if (leadDist <= thresholdSeconds && leadDist < minDistance) {
+        final double candidateDelta = target - minGroupStart;
+        if (candidateDelta >= minDelta - 1e-6) {
+          minDistance = leadDist;
+          bestDelta = candidateDelta < minDelta ? minDelta : candidateDelta;
+          bestSnapTime = target;
+        }
+      }
+
+      // 2. Check trailing edge snap
+      final double trailDist = (rawTrailing - target).abs();
+      if (trailDist <= thresholdSeconds && trailDist < minDistance) {
+        final double candidateDelta = target - maxGroupEnd;
+        if (candidateDelta >= minDelta - 1e-6) {
+          minDistance = trailDist;
+          bestDelta = candidateDelta < minDelta ? minDelta : candidateDelta;
+          bestSnapTime = target;
+        }
+      }
+    }
+
+    checkTarget(0.0);
+    checkTarget(_playheadPosition);
+
+    for (final track in _project!.tracks) {
+      for (final clip in track.clips) {
+        if (excludeClipIds.contains(clip.id)) continue;
+        checkTarget(clip.timelineStartTime);
+        checkTarget(clip.timelineStartTime + clip.timelineDuration);
+      }
+    }
+
+    return (delta: bestDelta ?? rawDelta, snapTime: bestSnapTime);
+  }
+
+  /// Resolves a common bounded movement delta across all [items] so no moved clip
+  /// becomes negative or overlaps any non-moving clip on the same track, while preserving
+  /// relative group spacing and allowing exact clip adjacency (`end == next.start`).
+  double _resolveNonOverlappingDelta({
+    required double desiredDelta,
+    required double minDelta,
+    required List<_DragGroupItem> items,
+  }) {
+    if (_project == null || items.isEmpty) {
+      return desiredDelta < minDelta ? minDelta : desiredDelta;
+    }
+
+    final movingIds = items.map((item) => item.initialClip.id).toSet();
+    final intervals = <({double start, double end})>[
+      (start: -double.infinity, end: minDelta),
+    ];
+
+    for (final item in items) {
+      final double mStart = item.initialClip.timelineStartTime;
+      final double mEnd = item.initialClip.timelineEndTime;
+      for (final existing in item.track.clips) {
+        if (movingIds.contains(existing.id)) continue;
+        final double sStart = existing.timelineStartTime;
+        final double sEnd = existing.timelineEndTime;
+        final double a = sStart - mEnd;
+        final double b = sEnd - mStart;
+        if (b - a > 1e-6) {
+          intervals.add((start: a, end: b));
+        }
+      }
+    }
+
+    intervals.sort((a, b) {
+      final cmp = a.start.compareTo(b.start);
+      return cmp != 0 ? cmp : a.end.compareTo(b.end);
+    });
+
+    // Merge strictly overlapping forbidden intervals; adjacent intervals touching
+    // at a boundary point keep that exact-fit / exact-adjacency point valid.
+    final merged = <({double start, double end})>[];
+    for (final interval in intervals) {
+      if (merged.isEmpty) {
+        merged.add(interval);
+      } else {
+        final last = merged.last;
+        if (interval.start < last.end - 1e-6) {
+          merged[merged.length - 1] = (
+            start: last.start,
+            end: math.max(last.end, interval.end),
+          );
+        } else {
+          merged.add(interval);
+        }
+      }
+    }
+
+    final double clampedDesired =
+        desiredDelta < minDelta ? minDelta : desiredDelta;
+    for (final interval in merged) {
+      if (clampedDesired > interval.start + 1e-6 &&
+          clampedDesired < interval.end - 1e-6) {
+        final bool hasLeft =
+            interval.start.isFinite && interval.start >= minDelta - 1e-6;
+        final double leftCandidate =
+            interval.start < minDelta ? minDelta : interval.start;
+        final double rightCandidate =
+            interval.end < minDelta ? minDelta : interval.end;
+
+        if (!hasLeft) {
+          return rightCandidate;
+        }
+        final double leftDist = (clampedDesired - leftCandidate).abs();
+        final double rightDist = (rightCandidate - clampedDesired).abs();
+        return leftDist <= rightDist ? leftCandidate : rightCandidate;
+      }
+    }
+
+    return clampedDesired;
   }
 
   /// Returns the minimum allowed start time and maximum allowed end time for [clip]
