@@ -560,7 +560,7 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
               behavior: HitTestBehavior.translucent,
               onPointerDown: (_) => widget.onInteraction?.call(),
               child: Container(
-                color: Colors.grey[900],
+                color: EditorTheme.background,
                 child: Stack(
                 children: [
                   Column(
@@ -572,7 +572,19 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
                           Container(
                             width: TimelineTheme.trackHeaderWidth,
                             height: TimelineTheme.rulerHeight,
-                            color: Colors.grey[900],
+                            decoration: const BoxDecoration(
+                              color: EditorTheme.panelSurface,
+                              border: Border(
+                                right: BorderSide(
+                                  color: EditorTheme.border,
+                                  width: 1.0,
+                                ),
+                                bottom: BorderSide(
+                                  color: EditorTheme.border,
+                                  width: 1.0,
+                                ),
+                              ),
+                            ),
                             alignment: Alignment.center,
                             child: const Row(
                               mainAxisAlignment: MainAxisAlignment.center,
@@ -580,13 +592,13 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
                                 Icon(
                                   Icons.access_time_rounded,
                                   size: 12,
-                                  color: Colors.white54,
+                                  color: EditorTheme.textMuted,
                                 ),
                                 SizedBox(width: 4),
                                 Text(
                                   'TRACKS',
                                   style: TextStyle(
-                                    color: Colors.white54,
+                                    color: EditorTheme.textSecondary,
                                     fontSize: 10,
                                     fontWeight: FontWeight.bold,
                                     letterSpacing: 0.5,
@@ -643,34 +655,44 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
                                     final track = entry.value;
                                     final tracksCount = widget
                                         .controller.project!.tracks.length;
+                                    final Color trackAccent =
+                                        TimelineTheme.trackColor(track.type);
                                     return Row(
                                       crossAxisAlignment:
                                           CrossAxisAlignment.start,
                                       children: [
-                                        // Refined 2-row Track Header with 24px icon buttons
+                                        // 2-row Track Header matching exact trackHeight for 1:1 lane alignment
                                         Container(
+                                          key: ValueKey('track_header_${track.id}'),
                                           width: TimelineTheme.trackHeaderWidth,
                                           height: TimelineTheme.trackHeight,
-                                          margin: const EdgeInsets.symmetric(
-                                            vertical: 2.0,
-                                          ),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 6.0,
-                                            vertical: 4.0,
-                                          ),
                                           decoration: BoxDecoration(
                                             color: track.isLocked
-                                                ? const Color(0xFF1E1E1E)
-                                                : const Color(0xFF141414),
+                                                ? EditorTheme.secondarySurface
+                                                : EditorTheme.panelSurface,
                                             border: Border(
+                                              left: BorderSide(
+                                                color: track.isLocked
+                                                    ? Colors.orangeAccent
+                                                    : trackAccent,
+                                                width: 3.0,
+                                              ),
                                               right: BorderSide(
                                                 color: track.isLocked
                                                     ? Colors.orangeAccent
-                                                        .withAlpha(80)
-                                                    : Colors.white10,
+                                                        .withAlpha(110)
+                                                    : EditorTheme.border,
+                                                width: 1.0,
+                                              ),
+                                              bottom: const BorderSide(
+                                                color: EditorTheme.border,
                                                 width: 1.0,
                                               ),
                                             ),
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6.0,
+                                            vertical: 3.0,
                                           ),
                                           child: Column(
                                             mainAxisAlignment:
@@ -784,7 +806,7 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
                                                   ),
                                                 ],
                                               ),
-                                              const SizedBox(height: 4),
+                                              const SizedBox(height: 3),
                                               // Row 2: 24px clickable controls (Lock, Visibility, Mute)
                                               Row(
                                                 children: [

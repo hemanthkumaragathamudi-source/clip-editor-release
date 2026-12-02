@@ -5,6 +5,7 @@ import '../controllers/timeline_controller.dart';
 import '../controllers/timeline_playback_controller.dart';
 import '../services/audio_waveform_service.dart';
 import '../services/video_thumbnail_service.dart';
+import '../theme/editor_theme.dart';
 import 'timeline_clip_widget.dart';
 
 class TimelineTrackWidget extends StatelessWidget {
@@ -61,16 +62,26 @@ class TimelineTrackWidget extends StatelessWidget {
       },
       builder: (context, candidateData, rejectedData) {
         final bool isDropTarget = candidateData.isNotEmpty;
+        final Color trackAccent = TimelineTheme.trackColor(track.type);
+        final Color laneBackground = isDropTarget
+            ? trackAccent.withAlpha(42)
+            : (track.isLocked
+                ? EditorTheme.panelSurface.withAlpha(110)
+                : Colors.transparent);
 
         return Container(
-          height: 60,
+          key: ValueKey('track_lane_${track.id}'),
+          height: TimelineTheme.trackHeight,
           decoration: BoxDecoration(
-            color: isDropTarget
-                ? Colors.blue.withAlpha(51)
-                : Colors.transparent,
+            color: laneBackground,
             border: Border(
+              top: isDropTarget
+                  ? BorderSide(color: trackAccent.withAlpha(170), width: 1)
+                  : BorderSide.none,
               bottom: BorderSide(
-                color: Colors.white.withAlpha(25),
+                color: isDropTarget
+                    ? trackAccent.withAlpha(170)
+                    : EditorTheme.border,
                 width: 1,
               ),
             ),
@@ -78,6 +89,8 @@ class TimelineTrackWidget extends StatelessWidget {
           child: ListenableBuilder(
             listenable: controller,
             builder: (context, _) {
+              final double visualOpacity =
+                  track.isHidden ? 0.45 : (track.isMuted ? 0.72 : 1.0);
               return Stack(
                 clipBehavior: Clip.none,
                 children: [
@@ -110,6 +123,7 @@ class TimelineTrackWidget extends StatelessWidget {
                     mediaAssetPath: asset?.path,
                     mediaAssetId: asset?.id ?? clip.mediaAssetId,
                     isAssetMissing: asset?.isMissing ?? (asset == null),
+                    visualOpacity: visualOpacity,
                     waveformPeaks: peaks,
                     assetTotalDuration: asset?.durationSeconds ?? 0.0,
                     pixelsPerSecond: pixelsPerSecond,

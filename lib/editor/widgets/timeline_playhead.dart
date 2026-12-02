@@ -85,22 +85,28 @@ class _TimelinePlayheadState extends State<TimelinePlayhead> {
       height: 30,
       alignment: Alignment.topCenter,
       child: Padding(
-        padding: const EdgeInsets.only(top: 2),
-        child: Container(
-          width: 14,
-          height: 14,
+        padding: const EdgeInsets.only(top: 1),
+        child: DecoratedBox(
           decoration: BoxDecoration(
-            color: Colors.red,
-            shape: BoxShape.circle,
             boxShadow: [
               BoxShadow(
-                color: Colors.red.withAlpha(
-                  effectiveDragging || _isHovered ? 180 : 100,
+                color: const Color(0xFFFF4D4F).withAlpha(
+                  effectiveDragging || _isHovered ? 185 : 95,
                 ),
-                blurRadius: effectiveDragging || _isHovered ? 6.0 : 2.0,
+                blurRadius: effectiveDragging || _isHovered ? 6.0 : 2.5,
                 spreadRadius: effectiveDragging || _isHovered ? 1.0 : 0.0,
               ),
             ],
+          ),
+          child: CustomPaint(
+            key: const ValueKey('timeline_playhead_cap'),
+            size: const Size(14, 16),
+            painter: _PlayheadCapPainter(
+              fillColor: effectiveDragging || _isHovered
+                  ? const Color(0xFFFF6B6D)
+                  : const Color(0xFFFF4D4F),
+              strokeColor: const Color(0xFF121417),
+            ),
           ),
         ),
       ),
@@ -151,7 +157,15 @@ class _TimelinePlayheadState extends State<TimelinePlayhead> {
                     alignment: Alignment.center,
                     child: Container(
                       width: 2,
-                      color: Colors.red,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFFF4D4F),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Color(0xB3121417),
+                            blurRadius: 2.0,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -161,5 +175,44 @@ class _TimelinePlayheadState extends State<TimelinePlayhead> {
         ),
       ),
     );
+  }
+}
+
+class _PlayheadCapPainter extends CustomPainter {
+  final Color fillColor;
+  final Color strokeColor;
+
+  const _PlayheadCapPainter({
+    required this.fillColor,
+    required this.strokeColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..moveTo(1.5, 1.0)
+      ..lineTo(size.width - 1.5, 1.0)
+      ..lineTo(size.width - 1.5, size.height * 0.56)
+      ..lineTo(size.width / 2, size.height - 1.0)
+      ..lineTo(1.5, size.height * 0.56)
+      ..close();
+
+    final fillPaint = Paint()
+      ..color = fillColor
+      ..style = PaintingStyle.fill;
+    final strokePaint = Paint()
+      ..color = strokeColor
+      ..strokeWidth = 1.25
+      ..style = PaintingStyle.stroke
+      ..strokeJoin = StrokeJoin.round;
+
+    canvas.drawPath(path, fillPaint);
+    canvas.drawPath(path, strokePaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _PlayheadCapPainter oldDelegate) {
+    return oldDelegate.fillColor != fillColor ||
+        oldDelegate.strokeColor != strokeColor;
   }
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../theme/editor_theme.dart';
 
 class TimelineRuler extends StatelessWidget {
   final double zoomLevel;
@@ -69,8 +70,13 @@ class TimelineRuler extends StatelessWidget {
           onScrubEnd?.call();
         },
         child: Container(
-          height: 30,
-          color: Colors.grey[850],
+          height: TimelineTheme.rulerHeight,
+          decoration: const BoxDecoration(
+            color: EditorTheme.panelSurface,
+            border: Border(
+              bottom: BorderSide(color: EditorTheme.border, width: 1.0),
+            ),
+          ),
           child: CustomPaint(
             painter: RulerPainter(
               zoomLevel: zoomLevel,
@@ -95,62 +101,122 @@ class RulerPainter extends CustomPainter {
     required this.pixelsPerSecond,
   });
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.white54
-      ..strokeWidth = 1.0;
-
-    final textStyle = const TextStyle(color: Colors.white70, fontSize: 10);
-
-    final double effectivePixelsPerSecond = pixelsPerSecond * zoomLevel;
-
-    // Determine interval based on zoom to prevent crowding
-    double intervalSeconds = 1.0;
+  /// Resolves the major interval (in seconds) and minor subdivisions for the current scale.
+  static ({double majorSeconds, int minorSubdivisions}) resolveTickIntervals(
+    double effectivePixelsPerSecond,
+  ) {
     if (effectivePixelsPerSecond < 10) {
-      intervalSeconds = 60.0;
-    } else if (effectivePixelsPerSecond < 20) {
-      intervalSeconds = 30.0;
-    } else if (effectivePixelsPerSecond < 50) {
-      intervalSeconds = 10.0;
-    } else if (effectivePixelsPerSecond < 100) {
-      intervalSeconds = 5.0;
+      return (majorSeconds: 60.0, minorSubdivisions: 4);
     }
-
-    final double pixelsPerInterval = intervalSeconds * effectivePixelsPerSecond;
-    final int startInterval = (scrollOffset / pixelsPerInterval).floor();
-    final int endInterval = ((scrollOffset + size.width) / pixelsPerInterval)
-        .ceil();
-
-    for (int i = startInterval; i <= endInterval; i++) {
-      final double time = i * intervalSeconds;
-      final double x = (time * effectivePixelsPerSecond) - scrollOffset;
-
-      if (x < 0 || x > size.width) continue;
-
-      // Draw tick mark
-      canvas.drawLine(
-        Offset(x, size.height - 10),
-        Offset(x, size.height),
-        paint,
-      );
-
-      // Draw timestamp
-      final textSpan = TextSpan(text: _formatTime(time), style: textStyle);
-      final textPainter = TextPainter(
-        text: textSpan,
-        textDirection: TextDirection.ltr,
-      );
-      textPainter.layout();
-      textPainter.paint(canvas, Offset(x + 2, 2));
+    if (effectivePixelsPerSecond < 20) {
+      return (majorSeconds: 30.0, minorSubdivisions: 3);
     }
+    if (effectivePixelsPerSecond < 50) {
+      return (majorSeconds: 10.0, minorSubdivisions: 5);
+    }
+    if (effectivePixelsPerSecond < 100) {
+      return (majorSeconds: 5.0, minorSubdivisions: 5);
+    }
+    if (effectivePixelsPerSecond < 180) {
+      return (majorSeconds: 1.0, minorSubdivisions: 5);
+    }
+    return (majorSeconds: 0.5, minorSubdivisions: 5);
   }
 
-  String _formatTime(double seconds) {
-    final int totalSeconds = seconds.round();
+  /// Formats a ruler timestamp cleanly, including tenths of a second when zoomed in.
+  static String formatTimestamp(
+    double seconds, {
+    required bool showSubSeconds,
+  }) {
+    final double clamped = seconds < 0 ? 0.0 : seconds;
+    if (showSubSeconds) {
+      final int totalTenths = (clamped * 10).round();
+      final int wholeSeconds = totalTenths ~/ 10;
+      final int tenths = totalTenths % 10;
+      final int m = wholeSeconds ~/ 60;
+      final int s = wholeSeconds % 60;
+      return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}.$tenths';
+    }
+    final int totalSeconds = clamped.round();
     final int m = totalSeconds ~/ 60;
     final int s = totalSeconds % 60;
     return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final majorPaint = Paint()
+      ..color = EditorTheme.textMuted
+      ..strokeWidth = 1.0;
+    final minorPaint = Paint()
+      ..color = EditorTheme.borderLight
+      ..strokeWidth = 1.0;
+
+    const textStyle = TextStyle(
+      color: EditorTheme.textSecondary,
+      fontSize: 10,
+      fontWeight: FontWeight.w500,
+    );
+
+    final double effectivePixelsPerSecond = pixelsPerSecond * zoomLevel;
+    if (effectivePixelsPerSecond <= 0 || size.width <= 0) return;
+
+    final intervals = resolveTickIntervals(effectivePixelsPerSecond);
+    final double intervalSeconds = intervals.majorSeconds;
+    final int minorSubdivisions = intervals.minorSubdivisions;
+    final double minorSeconds = intervalSeconds / minorSubdivisions;
+    final bool showSubSeconds = intervalSeconds < 1.0;
+
+    final double pixelsPerInterval = intervalSeconds * effectivePixelsPerSecond;
+    final int startInterval =
+        ((scrollOffset / pixelsPerInterval).floor() - 1).clamp(0, 1000000);
+    final int endInterval = ((scrollOffset + size.width) / pixelsPerInterval)
+        .ceil();
+
+    double lastLabelRightX = -double.infinity;
+
+    for (int i = startInterval; i <= endInterval; i++) {
+      final double majorTime = i * intervalSeconds;
+      final double majorX =
+          (majorTime * effectivePixelsPerSecond) - scrollOffset;
+
+      if (majorX >= 0 && majorX <= size.width) {
+        canvas.drawLine(
+          Offset(majorX, size.height - 10),
+          Offset(majorX, size.height),
+          majorPaint,
+        );
+
+        final textSpan = TextSpan(
+          text: formatTimestamp(majorTime, showSubSeconds: showSubSeconds),
+          style: textStyle,
+        );
+        final textPainter = TextPainter(
+          text: textSpan,
+          textDirection: TextDirection.ltr,
+        )..layout();
+
+        if (majorX + 3 >= lastLabelRightX + 6 &&
+            majorX + 3 + textPainter.width <= size.width) {
+          textPainter.paint(canvas, Offset(majorX + 3, 2));
+          lastLabelRightX = majorX + 3 + textPainter.width;
+        }
+      }
+
+      // Draw minor subdivision ticks between major intervals
+      for (int m = 1; m < minorSubdivisions; m++) {
+        final double minorTime = majorTime + (m * minorSeconds);
+        final double minorX =
+            (minorTime * effectivePixelsPerSecond) - scrollOffset;
+        if (minorX >= 0 && minorX <= size.width) {
+          canvas.drawLine(
+            Offset(minorX, size.height - 5),
+            Offset(minorX, size.height),
+            minorPaint,
+          );
+        }
+      }
+    }
   }
 
   @override

@@ -1428,6 +1428,21 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                         }
                       : null,
                 ),
+                SizedBox(
+                  width: 44,
+                  child: Center(
+                    child: Text(
+                      '${(_timelineController.zoomLevel * 100).round()}%',
+                      key: const ValueKey('timeline_zoom_readout'),
+                      style: const TextStyle(
+                        color: EditorTheme.textSecondary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
                 IconButton(
                   icon: const Icon(Icons.zoom_in, size: 18),
                   tooltip: 'Zoom In',

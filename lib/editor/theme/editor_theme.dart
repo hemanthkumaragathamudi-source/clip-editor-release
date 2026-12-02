@@ -90,4 +90,19 @@ class TimelineTheme {
 
   /// Height of the persistent horizontal scrollbar.
   static const double scrollbarHeight = 14.0;
+
+  /// Canonical accent color for each timeline track/clip type.
+  static Color trackColor(String trackType) {
+    switch (trackType) {
+      case 'audio':
+        return const Color(0xFF2AA889);
+      case 'caption':
+        return const Color(0xFF8B5CF6);
+      case 'text':
+        return const Color(0xFFE07A38);
+      case 'video':
+      default:
+        return const Color(0xFF3A7BD5);
+    }
+  }
 }

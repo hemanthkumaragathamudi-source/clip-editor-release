@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 import '../models/project_models.dart';
 import '../services/video_thumbnail_service.dart';
+import '../theme/editor_theme.dart';
 import 'audio_waveform_painter.dart';
 import 'video_filmstrip_widget.dart';
 
@@ -10,6 +12,7 @@ class TimelineClipWidget extends StatefulWidget {
   final String? mediaAssetPath;
   final String? mediaAssetId;
   final bool isAssetMissing;
+  final double visualOpacity;
   final List<double>? waveformPeaks;
   final double assetTotalDuration;
   final double pixelsPerSecond;
@@ -38,6 +41,7 @@ class TimelineClipWidget extends StatefulWidget {
     this.mediaAssetPath,
     this.mediaAssetId,
     this.isAssetMissing = false,
+    this.visualOpacity = 1.0,
     this.waveformPeaks,
     this.assetTotalDuration = 0.0,
     required this.pixelsPerSecond,
@@ -167,118 +171,213 @@ class _TimelineClipWidgetState extends State<TimelineClipWidget> {
             onHorizontalDragCancel: () => widget.onDragEnd?.call(),
             child: Builder(
               builder: (context) {
-                Color baseColor;
+                final String effectiveType;
                 if (widget.trackType == 'audio') {
-                  baseColor = widget.isSelected ? Colors.teal.shade600 : Colors.teal.shade800;
-                } else if (widget.trackType == 'caption' || widget.clip.captionConfig != null) {
-                  baseColor = widget.isSelected ? Colors.deepPurple.shade500 : Colors.deepPurple.shade700;
-                } else if (widget.trackType == 'text' || widget.clip.textConfig != null) {
-                  baseColor = widget.isSelected ? Colors.orange.shade700 : Colors.deepOrange.shade800;
+                  effectiveType = 'audio';
+                } else if (widget.trackType == 'caption' ||
+                    widget.clip.captionConfig != null) {
+                  effectiveType = 'caption';
+                } else if (widget.trackType == 'text' ||
+                    widget.clip.textConfig != null) {
+                  effectiveType = 'text';
                 } else {
-                  baseColor = widget.isSelected
-                      ? Colors.blue.withAlpha(255)
-                      : Colors.blueAccent.withAlpha(204);
+                  effectiveType = 'video';
                 }
 
-                return Container(
-                  width: width,
-                  decoration: BoxDecoration(
-                    color: baseColor,
-                    borderRadius: BorderRadius.circular(4),
-                    border: Border.all(
-                      color: widget.isSelected ? Colors.amberAccent : Colors.black54,
-                      width: widget.isSelected ? 2.5 : 1.0,
-                    ),
-                    boxShadow: widget.isSelected
-                        ? [
-                            BoxShadow(
-                              color: Colors.amberAccent.withAlpha(160),
-                              blurRadius: 6,
-                              spreadRadius: 1.5,
-                            ),
-                          ]
-                        : null,
-                  ),
-                  child: Stack(
-                    children: [
-                      // Video Filmstrip: Video clips with available source file
-                      if (widget.trackType == 'video' &&
-                          widget.mediaAssetPath != null &&
-                          !widget.isAssetMissing)
-                        Positioned.fill(
-                          child: VideoFilmstripWidget(
-                            filePath: widget.mediaAssetPath!,
-                            mediaAssetId: widget.mediaAssetId ?? widget.clip.mediaAssetId,
-                            sourceStartTime: widget.clip.sourceStartTime,
-                            sourceDuration: widget.clip.sourceDuration,
-                            timelineDuration: widget.clip.timelineDuration,
-                            pixelsPerSecond: widget.pixelsPerSecond,
-                            zoomLevel: widget.zoomLevel,
-                            playbackSpeed: widget.clip.playbackSpeed,
-                            thumbnailService: widget.thumbnailService,
-                          ),
-                        )
-                      // Audio Waveform: Audio clips with peaks
-                      else if (widget.trackType == 'audio' &&
-                          widget.waveformPeaks != null &&
-                          widget.waveformPeaks!.isNotEmpty)
-                        Positioned.fill(
-                          child: CustomPaint(
-                            painter: AudioWaveformPainter(
-                              peaks: widget.waveformPeaks!,
-                              sourceStartTime: widget.clip.sourceStartTime,
-                              sourceDuration: widget.clip.sourceDuration,
-                              totalAssetDuration: widget.assetTotalDuration > 0
-                                  ? widget.assetTotalDuration
-                                  : widget.clip.sourceDuration,
-                              waveColor: Colors.white.withAlpha(120),
-                            ),
-                          ),
-                        )
-                      // Waveform fallback if peaks exist on other tracks
-                      else if (widget.waveformPeaks != null &&
-                          widget.waveformPeaks!.isNotEmpty)
-                        Positioned.fill(
-                          child: CustomPaint(
-                            painter: AudioWaveformPainter(
-                              peaks: widget.waveformPeaks!,
-                              sourceStartTime: widget.clip.sourceStartTime,
-                              sourceDuration: widget.clip.sourceDuration,
-                              totalAssetDuration: widget.assetTotalDuration > 0
-                                  ? widget.assetTotalDuration
-                                  : widget.clip.sourceDuration,
-                              waveColor: Colors.white.withAlpha(120),
-                            ),
-                          ),
-                        ),
-                      Center(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 4.0),
-                          child: Text(
-                            widget.clip.textConfig != null
-                                ? 'Text: "${widget.clip.textConfig!.text}" (${widget.clip.timelineDuration.toStringAsFixed(2)}s)'
-                                : (widget.clip.captionConfig != null
-                                    ? 'CC: "${widget.clip.captionConfig!.text}" (${widget.clip.timelineDuration.toStringAsFixed(2)}s)'
-                                    : (widget.clip.playbackSpeed != 1.0
-                                        ? 'Clip: ${widget.clip.timelineDuration.toStringAsFixed(2)}s (${widget.clip.playbackSpeed.toStringAsFixed(2)}x)'
-                                        : 'Clip: ${widget.clip.timelineDuration.toStringAsFixed(2)}s')),
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 10,
-                              fontWeight: widget.isSelected ? FontWeight.bold : FontWeight.normal,
-                              shadows: const [
-                                Shadow(
-                                  color: Colors.black87,
-                                  blurRadius: 2,
-                                  offset: Offset(0, 1),
-                                ),
-                              ],
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
+                final Color accent = TimelineTheme.trackColor(effectiveType);
+                final Color baseColor = widget.isSelected
+                    ? Color.lerp(accent, Colors.black, 0.22)!
+                    : Color.lerp(accent, Colors.black, 0.42)!;
+
+                final bool showMissingWarning =
+                    widget.isAssetMissing &&
+                    widget.mediaAssetPath != null &&
+                    (effectiveType == 'video' || effectiveType == 'audio');
+
+                final IconData typeIcon = switch (effectiveType) {
+                  'audio' => Icons.audiotrack,
+                  'caption' => Icons.subtitles,
+                  'text' => Icons.title,
+                  _ => Icons.videocam,
+                };
+
+                final String clipTitle;
+                if (widget.clip.textConfig != null) {
+                  clipTitle = widget.clip.textConfig!.text;
+                } else if (widget.clip.captionConfig != null) {
+                  clipTitle = widget.clip.captionConfig!.text;
+                } else if (widget.mediaAssetPath != null &&
+                    widget.mediaAssetPath!.trim().isNotEmpty) {
+                  clipTitle = p.basename(widget.mediaAssetPath!);
+                } else {
+                  clipTitle =
+                      'Clip: ${widget.clip.timelineDuration.toStringAsFixed(2)}s';
+                }
+
+                final String durationLabel =
+                    widget.clip.playbackSpeed != 1.0
+                        ? '${widget.clip.timelineDuration.toStringAsFixed(2)}s · ${widget.clip.playbackSpeed.toStringAsFixed(2)}x'
+                        : '${widget.clip.timelineDuration.toStringAsFixed(2)}s';
+
+                return Opacity(
+                  opacity: widget.visualOpacity.clamp(0.1, 1.0),
+                  child: Container(
+                    width: width,
+                    decoration: BoxDecoration(
+                      color: baseColor,
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(
+                        color: widget.isSelected
+                            ? Colors.amberAccent
+                            : (showMissingWarning
+                                ? EditorTheme.warning.withAlpha(200)
+                                : Colors.black.withAlpha(165)),
+                        width: widget.isSelected ? 2.0 : 1.0,
                       ),
-                    ],
+                      boxShadow: widget.isSelected
+                          ? [
+                              BoxShadow(
+                                color: Colors.amberAccent.withAlpha(110),
+                                blurRadius: 3,
+                                spreadRadius: 0.5,
+                              ),
+                            ]
+                          : null,
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(3),
+                      child: Stack(
+                        children: [
+                          // Video Filmstrip: Video clips with available source file
+                          if (widget.trackType == 'video' &&
+                              widget.mediaAssetPath != null &&
+                              !widget.isAssetMissing)
+                            Positioned.fill(
+                              child: VideoFilmstripWidget(
+                                filePath: widget.mediaAssetPath!,
+                                mediaAssetId:
+                                    widget.mediaAssetId ?? widget.clip.mediaAssetId,
+                                sourceStartTime: widget.clip.sourceStartTime,
+                                sourceDuration: widget.clip.sourceDuration,
+                                timelineDuration: widget.clip.timelineDuration,
+                                pixelsPerSecond: widget.pixelsPerSecond,
+                                zoomLevel: widget.zoomLevel,
+                                playbackSpeed: widget.clip.playbackSpeed,
+                                thumbnailService: widget.thumbnailService,
+                              ),
+                            )
+                          // Audio Waveform or fallback waveform
+                          else if (widget.waveformPeaks != null &&
+                              widget.waveformPeaks!.isNotEmpty)
+                            Positioned.fill(
+                              child: CustomPaint(
+                                painter: AudioWaveformPainter(
+                                  peaks: widget.waveformPeaks!,
+                                  sourceStartTime: widget.clip.sourceStartTime,
+                                  sourceDuration: widget.clip.sourceDuration,
+                                  totalAssetDuration:
+                                      widget.assetTotalDuration > 0
+                                          ? widget.assetTotalDuration
+                                          : widget.clip.sourceDuration,
+                                  waveColor: Colors.white.withAlpha(135),
+                                ),
+                              ),
+                            ),
+                          // Unified top header bar with type icon, missing badge, filename/text, and duration
+                          if (width >= 26)
+                            Positioned(
+                              top: 0,
+                              left: 0,
+                              right: 0,
+                              child: Container(
+                                height: 18,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5.0,
+                                ),
+                                color: const Color(0xB814161A),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      typeIcon,
+                                      size: 11,
+                                      color: accent,
+                                    ),
+                                    if (showMissingWarning && width >= 40) ...[
+                                      const SizedBox(width: 3),
+                                      Icon(
+                                        Icons.warning_amber_rounded,
+                                        key: ValueKey(
+                                          'clip_missing_badge_${widget.clip.id}',
+                                        ),
+                                        size: 11,
+                                        color: EditorTheme.warning,
+                                      ),
+                                    ],
+                                    if (width >= 52) ...[
+                                      const SizedBox(width: 4),
+                                      Expanded(
+                                        child: Text(
+                                          clipTitle,
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 10,
+                                            fontWeight: widget.isSelected
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ],
+                                    if (width >= 150 &&
+                                        clipTitle != durationLabel &&
+                                        !clipTitle.startsWith('Clip: ')) ...[
+                                      const SizedBox(width: 4),
+                                      Flexible(
+                                        flex: 0,
+                                        child: Text(
+                                          durationLabel,
+                                          style: const TextStyle(
+                                            color: EditorTheme.textSecondary,
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                          // Centered preview line for text/caption clips with sufficient width
+                          if ((effectiveType == 'text' ||
+                                  effectiveType == 'caption') &&
+                              width >= 60)
+                            Positioned(
+                              top: 20,
+                              left: 6,
+                              right: 6,
+                              bottom: 2,
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  clipTitle,
+                                  style: TextStyle(
+                                    color: Colors.white.withAlpha(230),
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
                 );
               },
@@ -329,14 +428,28 @@ class _TimelineClipWidgetState extends State<TimelineClipWidget> {
                   alignment: Alignment.centerLeft,
                   child: Container(
                     margin: const EdgeInsets.only(left: 10),
-                    width: 10,
+                    width: 4,
                     decoration: BoxDecoration(
-                      color: widget.isSelected ? Colors.white70 : Colors.transparent,
+                      color: widget.isSelected
+                          ? Colors.amberAccent.withAlpha(220)
+                          : Colors.transparent,
                       borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(4),
-                        bottomLeft: Radius.circular(4),
+                        topLeft: Radius.circular(3),
+                        bottomLeft: Radius.circular(3),
                       ),
                     ),
+                    child: widget.isSelected
+                        ? Center(
+                            child: Container(
+                              width: 1.5,
+                              height: 16,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF121417),
+                                borderRadius: BorderRadius.circular(1),
+                              ),
+                            ),
+                          )
+                        : null,
                   ),
                 ),
               ),
@@ -387,14 +500,28 @@ class _TimelineClipWidgetState extends State<TimelineClipWidget> {
                   alignment: Alignment.centerRight,
                   child: Container(
                     margin: const EdgeInsets.only(right: 10),
-                    width: 10,
+                    width: 4,
                     decoration: BoxDecoration(
-                      color: widget.isSelected ? Colors.white70 : Colors.transparent,
+                      color: widget.isSelected
+                          ? Colors.amberAccent.withAlpha(220)
+                          : Colors.transparent,
                       borderRadius: const BorderRadius.only(
-                        topRight: Radius.circular(4),
-                        bottomRight: Radius.circular(4),
+                        topRight: Radius.circular(3),
+                        bottomRight: Radius.circular(3),
                       ),
                     ),
+                    child: widget.isSelected
+                        ? Center(
+                            child: Container(
+                              width: 1.5,
+                              height: 16,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF121417),
+                                borderRadius: BorderRadius.circular(1),
+                              ),
+                            ),
+                          )
+                        : null,
                   ),
                 ),
               ),

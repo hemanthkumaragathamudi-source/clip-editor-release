@@ -213,7 +213,9 @@ void main() {
       await tester.pumpAndSettle();
 
       // Label text is visible over the filmstrip
-      expect(find.textContaining('Clip: 10.00s'), findsWidgets);
+      expect(find.textContaining('test_video.mp4'), findsOneWidget);
+      expect(find.textContaining('sample.mp3'), findsOneWidget);
+      expect(find.textContaining('10.00s'), findsWidgets);
 
       // Selection: select the video clip
       controller.selectClip('video-clip-1');
