@@ -25,6 +25,7 @@ class TimelineController extends ChangeNotifier {
   double _zoomLevel = 1.0;
   double _scrollOffset = 0.0;
   double _playheadPosition = 0.0; // In seconds
+  double _timelineViewportWidth = 0.0;
   final Set<String> _selectedClipIds = <String>{};
   String? _primarySelectedClipId;
   String? _anchorClipId;
@@ -86,6 +87,14 @@ class TimelineController extends ChangeNotifier {
   double get zoomLevel => _zoomLevel;
   double get scrollOffset => _scrollOffset;
   double get playheadPosition => _playheadPosition;
+  double get timelineViewportWidth => _timelineViewportWidth;
+
+  /// Records the current tracks viewport width measured by [InteractiveTimeline]
+  /// without notifying listeners.
+  void updateViewportWidth(double width) {
+    _timelineViewportWidth =
+        (width.isFinite && width > 0.0) ? width : 0.0;
+  }
 
   /// Active primary clip ID for properties inspection (backward-compatible).
   String? get selectedClipId =>
@@ -1333,6 +1342,7 @@ class TimelineController extends ChangeNotifier {
 
   /// Steps playhead forward or backward by [frames] at given [fps].
   /// Clamped between 0.0 and the project's total timeline duration (or 0.0 if empty).
+  /// Scrolls the timeline viewport minimally if the new playhead falls off-screen.
   void stepFrame(int frames, {double fps = 30.0}) {
     if (fps <= 0) fps = 30.0;
     final stepSeconds = frames / fps;
@@ -1342,6 +1352,55 @@ class TimelineController extends ChangeNotifier {
         ? targetPosition.clamp(0.0, maxDuration)
         : 0.0;
     setPlayheadPosition(clamped);
+    ensurePlayheadVisible();
+  }
+
+  /// Ensures [playheadPosition] is visible inside the measured tracks viewport
+  /// (`_timelineViewportWidth`) by minimally adjusting [scrollOffset] with
+  /// [marginPixels] when the playhead is outside `[scrollOffset, scrollOffset + viewportWidth]`.
+  /// No-op when viewport width is unmeasured or playhead is already visible.
+  void ensurePlayheadVisible({
+    double marginPixels = 24.0,
+    double pixelsPerSecond = 100.0,
+  }) {
+    if (_timelineViewportWidth <= 0.0 ||
+        !_timelineViewportWidth.isFinite ||
+        pixelsPerSecond <= 0.0 ||
+        !pixelsPerSecond.isFinite) {
+      return;
+    }
+
+    final double effectivePps = pixelsPerSecond * _zoomLevel;
+    if (effectivePps <= 0.0 || !effectivePps.isFinite) return;
+
+    final double playheadX = _playheadPosition * effectivePps;
+    final double visibleStart = _scrollOffset;
+    final double visibleEnd = _scrollOffset + _timelineViewportWidth;
+
+    if (playheadX >= visibleStart && playheadX <= visibleEnd) {
+      return;
+    }
+
+    final double maxScroll = math.max(
+      0.0,
+      (totalTimelineDuration * effectivePps) - _timelineViewportWidth,
+    );
+    final double clampedMargin = math.min(
+      marginPixels < 0.0 ? 0.0 : marginPixels,
+      _timelineViewportWidth * 0.25,
+    );
+
+    final double targetOffset;
+    if (playheadX < visibleStart) {
+      targetOffset = (playheadX - clampedMargin).clamp(0.0, maxScroll);
+    } else {
+      targetOffset = (playheadX - _timelineViewportWidth + clampedMargin)
+          .clamp(0.0, maxScroll);
+    }
+
+    if ((targetOffset - _scrollOffset).abs() > 1e-6) {
+      setScrollOffset(targetOffset);
+    }
   }
 
   /// Updates the project name.
@@ -1362,8 +1421,13 @@ class TimelineController extends ChangeNotifier {
     }
   }
 
-  void fitTimeline(double screenWidth) {
-    if (_project == null) return;
+  void fitTimeline(double viewportWidth) {
+    if (_project == null ||
+        viewportWidth <= 0.0 ||
+        viewportWidth.isNaN ||
+        viewportWidth.isInfinite) {
+      return;
+    }
 
     double maxDuration = 0.0;
     for (var track in _project!.tracks) {
@@ -1378,13 +1442,12 @@ class TimelineController extends ChangeNotifier {
     if (maxDuration > 0) {
       // Base zoom level based on pixelsPerSecond in InteractiveTimeline
       const double pixelsPerSecond = 100.0;
-      double newZoom = screenWidth / (maxDuration * pixelsPerSecond);
+      double newZoom = viewportWidth / (maxDuration * pixelsPerSecond);
 
       // Allow a small padding
       newZoom *= 0.95;
 
-      setZoomLevel(newZoom);
-      setScrollOffset(0.0);
+      setZoomAndScrollOffset(newZoom.clamp(minZoom, maxZoom), 0.0);
     }
   }
 

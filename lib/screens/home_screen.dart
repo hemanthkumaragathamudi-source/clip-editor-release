@@ -96,13 +96,20 @@ class _HomeScreenState extends State<HomeScreen> {
             child: IndexedStack(
               index: _selectedIndex,
               children: [
-                ClipEditorScreen(
-                  mediaPlayerService: widget.mediaPlayerService,
-                  backendService: _backendService,
+                ExcludeFocus(
+                  excluding: _selectedIndex != 0,
+                  child: ClipEditorScreen(
+                    mediaPlayerService: widget.mediaPlayerService,
+                    backendService: _backendService,
+                  ),
                 ),
-                VideoEditorScreen(
-                  mediaPlayerService: _editorMediaPlayer,
-                  backendService: _backendService,
+                ExcludeFocus(
+                  excluding: _selectedIndex != 1,
+                  child: VideoEditorScreen(
+                    mediaPlayerService: _editorMediaPlayer,
+                    backendService: _backendService,
+                    isActive: _selectedIndex == 1,
+                  ),
                 ),
               ],
             ),

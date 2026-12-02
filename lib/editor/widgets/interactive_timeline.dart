@@ -103,6 +103,9 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
   @override
   void didUpdateWidget(covariant InteractiveTimeline oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller && _viewportWidth > 0.0) {
+      widget.controller.updateViewportWidth(_viewportWidth);
+    }
     if (oldWidget.playbackController != widget.playbackController) {
       oldWidget.playbackController?.playbackPositionNotifier
           .removeListener(_onPlaybackPositionChanged);
@@ -517,6 +520,7 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
             constraints.maxWidth.isFinite ? constraints.maxWidth : 1000.0;
         _viewportWidth =
             math.max(0.0, availableWidth - TimelineTheme.trackHeaderWidth);
+        widget.controller.updateViewportWidth(_viewportWidth);
 
         return ListenableBuilder(
           listenable: widget.controller,
@@ -543,9 +547,12 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
 
             const double pixelsPerSecond = TimelineTheme.defaultPixelsPerSecond;
 
-            return Container(
-              color: Colors.grey[900],
-              child: Stack(
+            return Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: (_) => widget.onInteraction?.call(),
+              child: Container(
+                color: Colors.grey[900],
+                child: Stack(
                 children: [
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1102,6 +1109,7 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
               ),
             ],
           ),
+        ),
         );
       },
     );

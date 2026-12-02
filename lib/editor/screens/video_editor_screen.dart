@@ -30,6 +30,7 @@ class VideoEditorScreen extends StatefulWidget {
   final ProjectStorageService? projectStorageService;
   final BackendService? backendService;
   final EditorProject? initialProject;
+  final bool isActive;
 
   const VideoEditorScreen({
     super.key,
@@ -37,6 +38,7 @@ class VideoEditorScreen extends StatefulWidget {
     this.projectStorageService,
     this.backendService,
     this.initialProject,
+    this.isActive = true,
   });
 
   @override
@@ -94,10 +96,28 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
 
     _initBackend();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
+      if (mounted && widget.isActive) {
         _editorFocusNode.requestFocus();
       }
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant VideoEditorScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isActive && !oldWidget.isActive) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.isActive) {
+          _editorFocusNode.requestFocus();
+        }
+      });
+    }
+  }
+
+  void _restoreEditorFocus() {
+    if (mounted && widget.isActive) {
+      _editorFocusNode.requestFocus();
+    }
   }
 
   Future<void> _initBackend() async {
@@ -158,7 +178,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   }
 
   void _togglePlayback() {
-    _editorFocusNode.requestFocus();
+    _restoreEditorFocus();
     _playbackController.togglePlayPause();
   }
 
@@ -732,12 +752,16 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
           _timelineController.selectAllClips(),
       const SingleActivator(LogicalKeyboardKey.escape): () =>
           _timelineController.clearSelection(),
-      const SingleActivator(LogicalKeyboardKey.home): () =>
-          _playbackController.seek(0.0),
-      const SingleActivator(LogicalKeyboardKey.end): () =>
-          _playbackController.seek(
-            _playbackController.getTotalTimelineDuration(),
-          ),
+      const SingleActivator(LogicalKeyboardKey.home): () {
+        _playbackController.seek(0.0);
+        _timelineController.ensurePlayheadVisible();
+      },
+      const SingleActivator(LogicalKeyboardKey.end): () {
+        _playbackController.seek(
+          _playbackController.getTotalTimelineDuration(),
+        );
+        _timelineController.ensurePlayheadVisible();
+      },
       const SingleActivator(LogicalKeyboardKey.space): _togglePlayback,
       const SingleActivator(LogicalKeyboardKey.keyS): () =>
           _timelineController.splitSelectedClipAtPlayhead(),
@@ -747,13 +771,15 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
           _timelineController.stepFrame(-1, fps: fps),
       const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
           _timelineController.stepFrame(1, fps: fps),
-      const SingleActivator(LogicalKeyboardKey.keyJ): () =>
-          _playbackController.seek(
-            (_timelineController.playheadPosition - 1.0).clamp(
-              0.0,
-              double.infinity,
-            ),
+      const SingleActivator(LogicalKeyboardKey.keyJ): () {
+        _playbackController.seek(
+          (_timelineController.playheadPosition - 1.0).clamp(
+            0.0,
+            double.infinity,
           ),
+        );
+        _timelineController.ensurePlayheadVisible();
+      },
       const SingleActivator(LogicalKeyboardKey.keyK): () =>
           _playbackController.pause(),
       const SingleActivator(LogicalKeyboardKey.keyL): () =>
@@ -913,9 +939,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                   child: InteractiveTimeline(
                     controller: _timelineController,
                     playbackController: _playbackController,
-                    onInteraction: () {
-                      _editorFocusNode.requestFocus();
-                    },
+                    onInteraction: _restoreEditorFocus,
                   ),
                 ),
               ),
@@ -941,15 +965,18 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
 
   Widget _buildPreviewTransportBar() {
     final fps = _currentProject?.exportSettings?.fps ?? 30;
-    return Container(
-      height: 38,
-      decoration: const BoxDecoration(
-        color: EditorTheme.panelSurface,
-        border: Border(
-          top: BorderSide(color: EditorTheme.border, width: 1),
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => _restoreEditorFocus(),
+      child: Container(
+        height: 38,
+        decoration: const BoxDecoration(
+          color: EditorTheme.panelSurface,
+          border: Border(
+            top: BorderSide(color: EditorTheme.border, width: 1),
+          ),
         ),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final content = Row(
@@ -992,8 +1019,10 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
               IconButton(
                 icon: const Icon(Icons.skip_previous, size: 18),
                 tooltip: 'Previous Frame (Left Arrow)',
-                onPressed: () =>
-                    _timelineController.stepFrame(-1, fps: fps.toDouble()),
+                onPressed: () {
+                  _restoreEditorFocus();
+                  _timelineController.stepFrame(-1, fps: fps.toDouble());
+                },
                 padding: EdgeInsets.zero,
                 constraints:
                     const BoxConstraints(minWidth: 30, minHeight: 30),
@@ -1015,8 +1044,10 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
               IconButton(
                 icon: const Icon(Icons.skip_next, size: 18),
                 tooltip: 'Next Frame (Right Arrow)',
-                onPressed: () =>
-                    _timelineController.stepFrame(1, fps: fps.toDouble()),
+                onPressed: () {
+                  _restoreEditorFocus();
+                  _timelineController.stepFrame(1, fps: fps.toDouble());
+                },
                 padding: EdgeInsets.zero,
                 constraints:
                     const BoxConstraints(minWidth: 30, minHeight: 30),
@@ -1033,20 +1064,24 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
           );
         },
       ),
+      ),
     );
   }
 
   Widget _buildTimelineToolbar() {
-    return Container(
-      height: 42,
-      decoration: const BoxDecoration(
-        color: EditorTheme.panelSurface,
-        border: Border(
-          top: BorderSide(color: EditorTheme.border, width: 1),
-          bottom: BorderSide(color: EditorTheme.border, width: 1),
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => _restoreEditorFocus(),
+      child: Container(
+        height: 42,
+        decoration: const BoxDecoration(
+          color: EditorTheme.panelSurface,
+          border: Border(
+            top: BorderSide(color: EditorTheme.border, width: 1),
+            bottom: BorderSide(color: EditorTheme.border, width: 1),
+          ),
         ),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 8.0),
+        padding: const EdgeInsets.symmetric(horizontal: 8.0),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: Row(
@@ -1178,27 +1213,42 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
             IconButton(
               icon: const Icon(Icons.zoom_out, size: 18),
               tooltip: 'Zoom Out',
-              onPressed: () => _timelineController.setZoomLevel(
-                _timelineController.zoomLevel * 0.8,
-              ),
+              onPressed: () {
+                _restoreEditorFocus();
+                _timelineController.setZoomLevel(
+                  _timelineController.zoomLevel * 0.8,
+                );
+              },
             ),
             IconButton(
               icon: const Icon(Icons.zoom_in, size: 18),
               tooltip: 'Zoom In',
-              onPressed: () => _timelineController.setZoomLevel(
-                _timelineController.zoomLevel * 1.2,
-              ),
+              onPressed: () {
+                _restoreEditorFocus();
+                _timelineController.setZoomLevel(
+                  _timelineController.zoomLevel * 1.2,
+                );
+              },
             ),
             IconButton(
               icon: const Icon(Icons.fit_screen, size: 18),
               tooltip: 'Fit Timeline',
               onPressed: () {
-                final width = MediaQuery.of(context).size.width;
-                _timelineController.fitTimeline(width);
+                _restoreEditorFocus();
+                final double measuredViewport =
+                    _timelineController.timelineViewportWidth;
+                final double fallbackViewport =
+                    (MediaQuery.of(context).size.width -
+                            TimelineTheme.trackHeaderWidth)
+                        .clamp(1.0, double.infinity);
+                _timelineController.fitTimeline(
+                  measuredViewport > 0.0 ? measuredViewport : fallbackViewport,
+                );
               },
             ),
           ],
         ),
+      ),
       ),
     );
   }
