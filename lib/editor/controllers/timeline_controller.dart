@@ -41,6 +41,10 @@ class TimelineController extends ChangeNotifier {
   ValueListenable<bool> get hasValidViewportListenable =>
       hasValidViewportNotifier;
 
+  /// Dedicated notifier tracking whether the active project has unsaved edits.
+  final ValueNotifier<bool> dirtyNotifier = ValueNotifier<bool>(false);
+  ValueListenable<bool> get dirtyListenable => dirtyNotifier;
+
   // Transient state for dragging
   TimelineClip? _dragInitialClip;
   TimelineClip? _dragCurrentClip;
@@ -52,6 +56,8 @@ class TimelineController extends ChangeNotifier {
   TimelineTrack? _propertyEditTrack;
   TimelineClip? _propertyEditInitialClip;
   String? _propertyEditSessionKey;
+  bool _hasNonUndoableChanges = false;
+  bool _hasUncommittedPropertyPreview = false;
 
   // Settings
   static const double minZoom = 0.1;
@@ -98,6 +104,13 @@ class TimelineController extends ChangeNotifier {
 
   bool get canUndo => history.canUndo;
   bool get canRedo => history.canRedo;
+  bool get hasUnsavedChanges =>
+      _project != null &&
+      (_hasNonUndoableChanges ||
+          !history.isAtSavePoint ||
+          _hasUncommittedPropertyPreview);
+  bool get canSave => _project != null && hasUnsavedChanges;
+  bool get canSaveAs => _project != null;
   bool get canZoomOut => _project != null && _zoomLevel > minZoom + 1e-6;
   bool get canZoomIn => _project != null && _zoomLevel < maxZoom - 1e-6;
   bool get canFitTimeline => canFitTimelineForViewport(_timelineViewportWidth);
@@ -168,15 +181,48 @@ class TimelineController extends ChangeNotifier {
   /// Returns whether a coalesced property-edit session is currently open.
   bool get isEditingProperties => _propertyEditInitialClip != null;
 
+  void _syncDirtyNotifier() {
+    final bool isDirty = hasUnsavedChanges;
+    if (dirtyNotifier.value != isDirty) {
+      dirtyNotifier.value = isDirty;
+    }
+  }
+
+  @override
+  void notifyListeners() {
+    _syncDirtyNotifier();
+    super.notifyListeners();
+  }
+
+  /// Marks the active project as dirty due to a non-undoable mutation
+  /// (e.g., track toggle, project rename, media import).
+  void markProjectDirty() {
+    if (_project == null) return;
+    _hasNonUndoableChanges = true;
+    notifyListeners();
+  }
+
+  /// Records the current project state as cleanly saved.
+  void markProjectSaved() {
+    if (_project == null) return;
+    history.markSaved();
+    _hasNonUndoableChanges = false;
+    _hasUncommittedPropertyPreview = false;
+    notifyListeners();
+  }
+
   void _clearPropertyEditState() {
     _propertyEditTrack = null;
     _propertyEditInitialClip = null;
     _propertyEditSessionKey = null;
+    _hasUncommittedPropertyPreview = false;
   }
 
   void setProject(EditorProject project) {
     _project = project;
     history.clear();
+    _hasNonUndoableChanges = false;
+    _hasUncommittedPropertyPreview = false;
     _zoomLevel = 1.0;
     _scrollOffset = 0.0;
     _playheadPosition = 0.0;
@@ -1051,6 +1097,9 @@ class TimelineController extends ChangeNotifier {
     if (index == -1) return;
 
     track.clips[index] = updatedClip;
+    _hasUncommittedPropertyPreview = _propertyEditInitialClip != null &&
+        jsonEncode(_propertyEditInitialClip!.toJson()) !=
+            jsonEncode(updatedClip.toJson());
     notifyListeners();
   }
 
@@ -1066,13 +1115,21 @@ class TimelineController extends ChangeNotifier {
     _clearPropertyEditState();
 
     if (track.isLocked) {
-      if (notify) notifyListeners();
+      if (notify) {
+        notifyListeners();
+      } else {
+        _syncDirtyNotifier();
+      }
       return false;
     }
 
     final index = track.clips.indexWhere((c) => c.id == initial.id);
     if (index == -1) {
-      if (notify) notifyListeners();
+      if (notify) {
+        notifyListeners();
+      } else {
+        _syncDirtyNotifier();
+      }
       return false;
     }
 
@@ -1089,7 +1146,11 @@ class TimelineController extends ChangeNotifier {
       );
     }
 
-    if (notify) notifyListeners();
+    if (notify) {
+      notifyListeners();
+    } else {
+      _syncDirtyNotifier();
+    }
     return changed;
   }
 
@@ -1342,26 +1403,28 @@ class TimelineController extends ChangeNotifier {
   /// Toggles track mute.
   void toggleTrackMute(TimelineTrack track) {
     track.isMuted = !track.isMuted;
-    notifyListeners();
+    markProjectDirty();
   }
 
   /// Toggles track lock.
   void toggleTrackLock(TimelineTrack track) {
     commitPropertyEdit(notify: false);
     track.isLocked = !track.isLocked;
-    notifyListeners();
+    markProjectDirty();
   }
 
   /// Toggles track visibility.
   void toggleTrackVisibility(TimelineTrack track) {
     track.isHidden = !track.isHidden;
-    notifyListeners();
+    markProjectDirty();
   }
 
   /// Sets track volume.
   void setTrackVolume(TimelineTrack track, double volume) {
-    track.volume = volume.clamp(0.0, 1.0);
-    notifyListeners();
+    final clamped = volume.clamp(0.0, 1.0);
+    if ((track.volume - clamped).abs() <= 1e-9) return;
+    track.volume = clamped;
+    markProjectDirty();
   }
 
   /// Adds a new track of [type] to the project.
@@ -1482,12 +1545,14 @@ class TimelineController extends ChangeNotifier {
     }
   }
 
-  /// Updates the project name.
+  /// Updates the project name when non-empty and changed.
   void updateProjectName(String newName) {
-    if (_project != null) {
-      _project!.name = newName;
-      notifyListeners();
+    final trimmed = newName.trim();
+    if (_project == null || trimmed.isEmpty || _project!.name == trimmed) {
+      return;
     }
+    _project!.name = trimmed;
+    markProjectDirty();
   }
 
   void clearSelection() {
@@ -1840,6 +1905,7 @@ class TimelineController extends ChangeNotifier {
 
   @override
   void dispose() {
+    dirtyNotifier.dispose();
     hasValidViewportNotifier.dispose();
     snapGuideNotifier.dispose();
     playheadNotifier.dispose();

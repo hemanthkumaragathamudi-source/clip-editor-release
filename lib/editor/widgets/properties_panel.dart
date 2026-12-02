@@ -19,13 +19,16 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
   TextEditingController? _projectNameController;
   final FocusNode _textOverlayFocusNode = FocusNode(debugLabel: 'TextOverlayField');
   final FocusNode _captionFocusNode = FocusNode(debugLabel: 'CaptionTextField');
+  final FocusNode _projectNameFocusNode = FocusNode(debugLabel: 'ProjectNameField');
   String? _lastTrackedClipId;
+  String? _lastTrackedProjectId;
 
   @override
   void initState() {
     super.initState();
     _textOverlayFocusNode.addListener(_onTextOverlayFocusChanged);
     _captionFocusNode.addListener(_onCaptionFocusChanged);
+    _projectNameFocusNode.addListener(_onProjectNameFocusChanged);
   }
 
   void _onTextOverlayFocusChanged() {
@@ -40,13 +43,38 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
     }
   }
 
+  void _onProjectNameFocusChanged() {
+    if (!_projectNameFocusNode.hasFocus) {
+      _commitProjectName();
+    }
+  }
+
+  void _commitProjectName() {
+    final project = widget.controller.project;
+    final controller = _projectNameController;
+    if (project == null || controller == null) return;
+
+    final trimmed = controller.text.trim();
+    if (trimmed.isNotEmpty) {
+      widget.controller.updateProjectName(trimmed);
+    }
+    if (controller.text != project.name) {
+      controller.value = TextEditingValue(
+        text: project.name,
+        selection: TextSelection.collapsed(offset: project.name.length),
+      );
+    }
+  }
+
   @override
   void dispose() {
     widget.controller.commitPropertyEdit(notify: false);
     _textOverlayFocusNode.removeListener(_onTextOverlayFocusChanged);
     _captionFocusNode.removeListener(_onCaptionFocusChanged);
+    _projectNameFocusNode.removeListener(_onProjectNameFocusChanged);
     _textOverlayFocusNode.dispose();
     _captionFocusNode.dispose();
+    _projectNameFocusNode.dispose();
     _textOverlayController?.dispose();
     _captionTextController?.dispose();
     _projectNameController?.dispose();
@@ -88,8 +116,26 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
       _lastTrackedClipId = null;
     }
 
-    if (project != null && _projectNameController == null) {
-      _projectNameController = TextEditingController(text: project.name);
+    if (project != null) {
+      final bool projectChanged = _lastTrackedProjectId != project.id;
+      if (_projectNameController == null) {
+        _lastTrackedProjectId = project.id;
+        _projectNameController = TextEditingController(text: project.name);
+      } else if (projectChanged) {
+        _lastTrackedProjectId = project.id;
+        _projectNameController!.value = TextEditingValue(
+          text: project.name,
+          selection: TextSelection.collapsed(offset: project.name.length),
+        );
+      } else if (!_projectNameFocusNode.hasFocus &&
+          _projectNameController!.text != project.name) {
+        _projectNameController!.value = TextEditingValue(
+          text: project.name,
+          selection: TextSelection.collapsed(offset: project.name.length),
+        );
+      }
+    } else {
+      _lastTrackedProjectId = null;
     }
   }
 
@@ -204,16 +250,19 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         _buildSectionHeader('Project Overview'),
         TextField(
           controller: _projectNameController,
+          focusNode: _projectNameFocusNode,
           decoration: const InputDecoration(
             labelText: 'Project Name',
             isDense: true,
             border: OutlineInputBorder(),
           ),
-          onSubmitted: (value) {
-            if (value.trim().isNotEmpty) {
-              widget.controller.updateProjectName(value.trim());
+          onChanged: (value) {
+            final trimmed = value.trim();
+            if (trimmed.isNotEmpty) {
+              widget.controller.updateProjectName(trimmed);
             }
           },
+          onSubmitted: (_) => _commitProjectName(),
         ),
         const SizedBox(height: 12),
         _buildPropertyRow('Format Version', 'v${project.formatVersion}'),

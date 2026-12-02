@@ -68,6 +68,8 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   @visibleForTesting
   BackendService get backendService => _backendService;
   @visibleForTesting
+  String? get projectFolderPath => _projectFolderPath;
+  @visibleForTesting
   PrimaryPlayerDisposalCoordinator get primaryDisposalCoordinator =>
       _primaryDisposalCoordinator;
 
@@ -201,7 +203,8 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   }
 
   Future<void> _importFiles(List<String> paths) async {
-    if (_currentProject == null || paths.isEmpty) return;
+    final EditorProject? targetProject = _currentProject;
+    if (targetProject == null || paths.isEmpty) return;
 
     int importedCount = 0;
     int duplicateCount = 0;
@@ -209,6 +212,8 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
 
     for (final rawPath in paths) {
       if (rawPath.trim().isEmpty) continue;
+      if (!mounted || !identical(_currentProject, targetProject)) return;
+
       final file = File(rawPath);
       final normalizedPath = p.normalize(file.path);
 
@@ -218,8 +223,9 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
         continue;
       }
 
-      final isDuplicate = _currentProject!.mediaAssets.any(
-        (existing) => p.canonicalize(existing.path) == p.canonicalize(normalizedPath),
+      final isDuplicate = targetProject.mediaAssets.any(
+        (existing) =>
+            p.canonicalize(existing.path) == p.canonicalize(normalizedPath),
       );
 
       if (isDuplicate) {
@@ -228,7 +234,9 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
       }
 
       // ISOLATED PROBING: Never touches widget.mediaPlayerService!
-      final actualDuration = await MediaProbeService().probeDuration(normalizedPath);
+      final actualDuration =
+          await MediaProbeService().probeDuration(normalizedPath);
+      if (!mounted || !identical(_currentProject, targetProject)) return;
 
       final mediaId = const Uuid().v4();
       final newAsset = MediaAsset(
@@ -240,10 +248,14 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
         dateAdded: DateTime.now(),
       );
 
-      // Asynchronously extract waveform peaks without blocking
+      // Asynchronously extract waveform peaks without blocking or dirtying replaced projects
       if (type == 'audio' || type == 'video') {
-        AudioWaveformService().extractPeaks(normalizedPath, assetId: mediaId).then((peaks) {
-          if (mounted && peaks.isNotEmpty) {
+        AudioWaveformService()
+            .extractPeaks(normalizedPath, assetId: mediaId)
+            .then((peaks) {
+          if (mounted &&
+              identical(_currentProject, targetProject) &&
+              peaks.isNotEmpty) {
             setState(() {
               newAsset.waveformPeaks = peaks;
             });
@@ -252,13 +264,13 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
       }
 
       setState(() {
-        _currentProject!.mediaAssets.add(newAsset);
+        targetProject.mediaAssets.add(newAsset);
         importedCount++;
 
         // Auto-add to appropriate track ONLY if it's the very first clip on that track and timeline is empty
         final targetTrackType = type == 'audio' ? 'audio' : 'video';
         TimelineTrack? track;
-        for (final t in _currentProject!.tracks) {
+        for (final t in targetProject.tracks) {
           if (t.type == targetTrackType &&
               !t.isLocked &&
               _timelineController.isAssetCompatibleWithTrack(newAsset, t)) {
@@ -268,7 +280,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
         }
         if (track != null &&
             track.clips.isEmpty &&
-            _currentProject!.mediaAssets.length == 1) {
+            targetProject.mediaAssets.length == 1) {
           final clip = TimelineClip(
             id: const Uuid().v4(),
             mediaAssetId: mediaId,
@@ -279,6 +291,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
             AddClipCommand(track: track, clip: clip),
           );
         }
+        _timelineController.markProjectDirty();
       });
     }
 
@@ -339,26 +352,30 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   }
 
   void _handleAddTextOverlay() {
-    if (_currentProject == null) return;
-    TimelineTrack? textTrack = _currentProject!.tracks.firstWhere(
-      (t) => t.type == 'text',
-      orElse: () {
-        final newTrack = TimelineTrack(
-          id: 't-txt-${const Uuid().v4().substring(0, 4)}',
-          type: 'text',
-          clips: [],
-        );
-        _currentProject!.tracks.add(newTrack);
-        return newTrack;
-      },
-    );
+    final targetProject = _currentProject;
+    if (targetProject == null) return;
 
-    if (textTrack.isLocked) {
+    TimelineTrack? existingTextTrack;
+    for (final track in targetProject.tracks) {
+      if (track.type == 'text') {
+        existingTextTrack = track;
+        break;
+      }
+    }
+
+    if (existingTextTrack != null && existingTextTrack.isLocked) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Text track is locked.')),
       );
       return;
     }
+
+    final TimelineTrack textTrack = existingTextTrack ??
+        TimelineTrack(
+          id: 't-txt-${const Uuid().v4().substring(0, 4)}',
+          type: 'text',
+          clips: [],
+        );
 
     final playhead = _timelineController.playheadPosition;
     const double defaultTextDuration = 5.0;
@@ -387,73 +404,75 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
       ),
     );
 
-    _timelineController.executeCommand(
-      AddClipCommand(track: textTrack, clip: clip),
-    );
+    if (existingTextTrack == null) {
+      _timelineController.executeCommand(
+        CompositeCommand(
+          [
+            AddTrackCommand(project: targetProject, track: textTrack),
+            AddClipCommand(track: textTrack, clip: clip),
+          ],
+          description: 'Add text overlay',
+        ),
+      );
+    } else {
+      _timelineController.executeCommand(
+        AddClipCommand(track: textTrack, clip: clip),
+      );
+    }
     _timelineController.selectClip(clip.id);
   }
 
   Future<void> _handleCaptionAction(String action) async {
-    if (_currentProject == null) return;
+    final targetProject = _currentProject;
+    if (targetProject == null) return;
 
-    TimelineTrack? captionTrack = _currentProject!.tracks.firstWhere(
-      (t) => t.type == 'caption',
-      orElse: () {
-        final newTrack = TimelineTrack(
-          id: 't-cap-${const Uuid().v4().substring(0, 4)}',
-          type: 'caption',
-          clips: [],
-        );
-        _currentProject!.tracks.add(newTrack);
-        return newTrack;
-      },
-    );
+    TimelineTrack? existingCaptionTrack;
+    for (final track in targetProject.tracks) {
+      if (track.type == 'caption') {
+        existingCaptionTrack = track;
+        break;
+      }
+    }
 
-    if (captionTrack.isLocked) {
+    if (existingCaptionTrack != null && existingCaptionTrack.isLocked) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Caption track is locked.')),
       );
       return;
     }
 
+    List<TimelineClip>? clips;
+    String? successMessage;
+
     if (action == 'import_srt') {
       final file = await FilePicker.pickFile(
         type: FileType.custom,
         allowedExtensions: ['srt'],
       );
-      if (file != null && file.path != null) {
-        try {
-          final content = await File(file.path!).readAsString();
-          final entries = SrtParser.parseSrt(content);
-          if (entries.isEmpty) {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('No subtitles found in SRT file.')),
-              );
-            }
-            return;
-          }
-          final clips = SrtParser.entriesToTimelineClips(entries);
-          _timelineController.executeCommand(
-            AddClipsBatchCommand(track: captionTrack, clips: clips),
+      if (file == null || file.path == null) return;
+      if (!mounted || !identical(_currentProject, targetProject)) return;
+      try {
+        final content = await File(file.path!).readAsString();
+        if (!mounted || !identical(_currentProject, targetProject)) return;
+        final entries = SrtParser.parseSrt(content);
+        if (entries.isEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('No subtitles found in SRT file.')),
           );
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('Imported ${clips.length} subtitles from SRT.'),
-              ),
-            );
-          }
-        } catch (e) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('Failed to parse SRT file: $e'),
-                backgroundColor: Colors.red,
-              ),
-            );
-          }
+          return;
         }
+        clips = SrtParser.entriesToTimelineClips(entries);
+        successMessage = 'Imported ${clips.length} subtitles from SRT.';
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Failed to parse SRT file: $e'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
+        return;
       }
     } else if (action == 'import_ai') {
       final repo = TranscriptionRepository.instance;
@@ -467,60 +486,74 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
         );
         return;
       }
-      final clips = SrtParser.transcriptsToTimelineClips(repo.latestTranscripts);
-      _timelineController.executeCommand(
-        AddClipsBatchCommand(track: captionTrack, clips: clips),
-      );
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Imported ${clips.length} caption segments from AI Clip Studio.',
-          ),
-        ),
-      );
+      clips = SrtParser.transcriptsToTimelineClips(repo.latestTranscripts);
+      if (clips.isEmpty) return;
+      successMessage =
+          'Imported ${clips.length} caption segments from AI Clip Studio.';
     } else if (action == 'import_whisper') {
       final file = await FilePicker.pickFile(
         type: FileType.custom,
         allowedExtensions: ['json'],
       );
-      if (file != null && file.path != null) {
-        try {
-          final content = await File(file.path!).readAsString();
-          final entries = SrtParser.parseWhisperJson(content);
-          if (entries.isEmpty) {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('No transcript segments found in JSON file.'),
-                ),
-              );
-            }
-            return;
-          }
-          final clips = SrtParser.entriesToTimelineClips(entries);
-          _timelineController.executeCommand(
-            AddClipsBatchCommand(track: captionTrack, clips: clips),
+      if (file == null || file.path == null) return;
+      if (!mounted || !identical(_currentProject, targetProject)) return;
+      try {
+        final content = await File(file.path!).readAsString();
+        if (!mounted || !identical(_currentProject, targetProject)) return;
+        final entries = SrtParser.parseWhisperJson(content);
+        if (entries.isEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('No transcript segments found in JSON file.'),
+            ),
           );
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  'Imported ${clips.length} segments from Whisper JSON.',
-                ),
-              ),
-            );
-          }
-        } catch (e) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('Failed to parse Whisper JSON: $e'),
-                backgroundColor: Colors.red,
-              ),
-            );
-          }
+          return;
         }
+        clips = SrtParser.entriesToTimelineClips(entries);
+        successMessage = 'Imported ${clips.length} segments from Whisper JSON.';
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Failed to parse Whisper JSON: $e'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
+        return;
       }
+    }
+
+    if (clips == null || clips.isEmpty) return;
+    if (!mounted || !identical(_currentProject, targetProject)) return;
+
+    final TimelineTrack captionTrack = existingCaptionTrack ??
+        TimelineTrack(
+          id: 't-cap-${const Uuid().v4().substring(0, 4)}',
+          type: 'caption',
+          clips: [],
+        );
+
+    if (existingCaptionTrack == null) {
+      _timelineController.executeCommand(
+        CompositeCommand(
+          [
+            AddTrackCommand(project: targetProject, track: captionTrack),
+            AddClipsBatchCommand(track: captionTrack, clips: clips),
+          ],
+          description: 'Import captions',
+        ),
+      );
+    } else {
+      _timelineController.executeCommand(
+        AddClipsBatchCommand(track: captionTrack, clips: clips),
+      );
+    }
+
+    if (mounted && successMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(successMessage)),
+      );
     }
   }
 
@@ -531,7 +564,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
         throw const FormatException('Project could not be loaded.');
       }
 
-      final isDir = await FileSystemEntity.isDirectory(path);
+      final isDir = FileSystemEntity.isDirectorySync(path);
       final projectDir = isDir ? path : p.dirname(path);
 
       if (!mounted) return false;
@@ -577,7 +610,56 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     }
   }
 
+  void _flushPendingEditsBeforeSave() {
+    _timelineController.commitPropertyEdit(notify: false);
+  }
+
+  Future<bool> _confirmProceedWithUnsavedChanges() async {
+    _flushPendingEditsBeforeSave();
+    if (!_timelineController.hasUnsavedChanges) {
+      return true;
+    }
+    if (!mounted) return false;
+
+    final choice = await showDialog<String>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Unsaved Changes'),
+        content: Text(
+          'The project "${_currentProject?.name ?? 'Untitled'}" has unsaved changes. Do you want to save before replacing it?',
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('unsaved_cancel_button'),
+            onPressed: () => Navigator.of(ctx).pop('cancel'),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            key: const ValueKey('unsaved_discard_button'),
+            onPressed: () => Navigator.of(ctx).pop('discard'),
+            child: const Text('Discard'),
+          ),
+          ElevatedButton(
+            key: const ValueKey('unsaved_save_button'),
+            onPressed: () => Navigator.of(ctx).pop('save'),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+
+    if (choice == 'discard') {
+      return true;
+    }
+    if (choice == 'save') {
+      return await _handleSaveProject();
+    }
+    return false;
+  }
+
   Future<void> _handleLoadProject() async {
+    if (!await _confirmProceedWithUnsavedChanges()) return;
     try {
       final file = await FilePicker.pickFile(
         type: FileType.custom,
@@ -599,11 +681,12 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     }
   }
 
-  Future<void> _handleSaveProject() async {
-    if (_currentProject == null) return;
+  Future<bool> _handleSaveProject() async {
+    if (_currentProject == null) return false;
+    _flushPendingEditsBeforeSave();
+    if (!_timelineController.hasUnsavedChanges) return true;
     if (_projectFolderPath == null) {
-      await _handleSaveProjectAs();
-      return;
+      return await _handleSaveProjectAs();
     }
 
     try {
@@ -611,11 +694,12 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
         _currentProject!,
         _projectFolderPath!,
       );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Project saved to $_projectFolderPath')),
-        );
-      }
+      if (!mounted) return false;
+      _timelineController.markProjectSaved();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Project saved to $_projectFolderPath')),
+      );
+      return true;
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -625,26 +709,30 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
           ),
         );
       }
+      return false;
     }
   }
 
-  Future<void> _handleSaveProjectAs() async {
-    if (_currentProject == null) return;
+  Future<bool> _handleSaveProjectAs() async {
+    if (_currentProject == null) return false;
+    _flushPendingEditsBeforeSave();
     try {
       final selectedDir = await FilePicker.getDirectoryPath(
         dialogTitle: 'Select Project Directory',
       );
 
-      if (selectedDir != null) {
+      if (selectedDir == null) return false;
+
+      await _projectStorageService.saveProject(_currentProject!, selectedDir);
+      if (!mounted) return false;
+      setState(() {
         _projectFolderPath = selectedDir;
-        await _projectStorageService.saveProject(_currentProject!, selectedDir);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Project saved to $selectedDir')),
-          );
-          setState(() {});
-        }
-      }
+        _timelineController.markProjectSaved();
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Project saved to $selectedDir')),
+      );
+      return true;
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -654,6 +742,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
           ),
         );
       }
+      return false;
     }
   }
 
@@ -687,6 +776,7 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
           );
         }
       } else {
+        if (!await _confirmProceedWithUnsavedChanges()) return;
         final projectPath = projectFiles.first;
         final loaded = await _loadProjectFromPath(projectPath);
         if (!loaded) {
@@ -738,8 +828,11 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     return {
       const SingleActivator(LogicalKeyboardKey.keyO, control: true): () =>
           _handleLoadProject(),
-      const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
-          _handleSaveProject(),
+      const SingleActivator(LogicalKeyboardKey.keyS, control: true): () {
+        if (_timelineController.canSave) {
+          _handleSaveProject();
+        }
+      },
       const SingleActivator(LogicalKeyboardKey.keyZ, control: true): () =>
           _timelineController.undo(),
       const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
@@ -819,7 +912,21 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
               backgroundColor: EditorTheme.panelSurface,
               foregroundColor: EditorTheme.textPrimary,
               elevation: 0,
-              title: Text(_currentProject?.name ?? 'Video Editor'),
+              title: ListenableBuilder(
+                listenable: Listenable.merge([
+                  _timelineController,
+                  _timelineController.dirtyNotifier,
+                ]),
+                builder: (context, _) {
+                  final projectName = _currentProject?.name ?? 'Video Editor';
+                  final isDirty = _timelineController.hasUnsavedChanges;
+                  return Text(
+                    isDirty ? '$projectName *' : projectName,
+                    key: const ValueKey('project_title_text'),
+                    overflow: TextOverflow.ellipsis,
+                  );
+                },
+              ),
               actions: [
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8.0),
@@ -840,15 +947,32 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                   tooltip: 'Load Project',
                   onPressed: _handleLoadProject,
                 ),
-                IconButton(
-                  icon: const Icon(Icons.save),
-                  tooltip: 'Save Project (Ctrl+S)',
-                  onPressed: _handleSaveProject,
-                ),
-                IconButton(
-                  icon: const Icon(Icons.save_as),
-                  tooltip: 'Save Project As...',
-                  onPressed: _handleSaveProjectAs,
+                ListenableBuilder(
+                  listenable: Listenable.merge([
+                    _timelineController,
+                    _timelineController.dirtyNotifier,
+                  ]),
+                  builder: (context, _) {
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.save),
+                          tooltip: 'Save Project (Ctrl+S)',
+                          onPressed: _timelineController.canSave
+                              ? _handleSaveProject
+                              : null,
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.save_as),
+                          tooltip: 'Save Project As...',
+                          onPressed: _timelineController.canSaveAs
+                              ? _handleSaveProjectAs
+                              : null,
+                        ),
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(width: 8),
                 Padding(
