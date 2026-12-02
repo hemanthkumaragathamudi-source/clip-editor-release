@@ -521,6 +521,15 @@ class _InteractiveTimelineState extends State<InteractiveTimeline> {
         _viewportWidth =
             math.max(0.0, availableWidth - TimelineTheme.trackHeaderWidth);
         widget.controller.updateViewportWidth(_viewportWidth);
+        final bool isValidViewport = _viewportWidth > 0.0;
+        if (widget.controller.hasValidViewportNotifier.value !=
+            isValidViewport) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              widget.controller.syncViewportValidityNotification();
+            }
+          });
+        }
 
         return ListenableBuilder(
           listenable: widget.controller,

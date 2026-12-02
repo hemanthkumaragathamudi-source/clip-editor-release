@@ -855,7 +855,8 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                   padding: const EdgeInsets.only(right: 12.0),
                   child: ElevatedButton.icon(
                     key: const ValueKey('export_video_button'),
-                    onPressed: _handleExportTimeline,
+                    onPressed:
+                        _currentProject != null ? _handleExportTimeline : null,
                     icon: const Icon(Icons.file_download, size: 18),
                     label: const Text('Export Video'),
                     style: ElevatedButton.styleFrom(
@@ -1015,42 +1016,82 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                 },
               ),
               const SizedBox(width: 12),
-              // Step Frame -1
-              IconButton(
-                icon: const Icon(Icons.skip_previous, size: 18),
-                tooltip: 'Previous Frame (Left Arrow)',
-                onPressed: () {
-                  _restoreEditorFocus();
-                  _timelineController.stepFrame(-1, fps: fps.toDouble());
+              ListenableBuilder(
+                listenable: Listenable.merge([
+                  _timelineController,
+                  _timelineController.playheadNotifier,
+                  _playbackController,
+                ]),
+                builder: (context, _) {
+                  final double projectFps =
+                      (_currentProject?.exportSettings?.fps ?? 30).toDouble();
+                  final bool canStepBack = _timelineController.canStepBackward;
+                  final bool canStepFwd = _timelineController.canStepForward;
+                  final bool canTogglePlay = _playbackController.isPlaying ||
+                      (_currentProject != null &&
+                          _playbackController.getTotalTimelineDuration() > 0.0);
+
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // Step Frame -1
+                      IconButton(
+                        icon: const Icon(Icons.skip_previous, size: 18),
+                        tooltip: 'Previous Frame (Left Arrow)',
+                        onPressed: canStepBack
+                            ? () {
+                                _restoreEditorFocus();
+                                _timelineController.stepFrame(
+                                  -1,
+                                  fps: projectFps,
+                                );
+                              }
+                            : null,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 30,
+                          minHeight: 30,
+                        ),
+                      ),
+                      // Play/Pause
+                      IconButton(
+                        icon: Icon(
+                          _playbackController.isPlaying
+                              ? Icons.pause
+                              : Icons.play_arrow,
+                          size: 20,
+                          color: canTogglePlay ? EditorTheme.accent : null,
+                        ),
+                        tooltip: 'Play/Pause (Space)',
+                        onPressed: canTogglePlay ? _togglePlayback : null,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 34,
+                          minHeight: 30,
+                        ),
+                      ),
+                      // Step Frame +1
+                      IconButton(
+                        icon: const Icon(Icons.skip_next, size: 18),
+                        tooltip: 'Next Frame (Right Arrow)',
+                        onPressed: canStepFwd
+                            ? () {
+                                _restoreEditorFocus();
+                                _timelineController.stepFrame(
+                                  1,
+                                  fps: projectFps,
+                                );
+                              }
+                            : null,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 30,
+                          minHeight: 30,
+                        ),
+                      ),
+                    ],
+                  );
                 },
-                padding: EdgeInsets.zero,
-                constraints:
-                    const BoxConstraints(minWidth: 30, minHeight: 30),
-              ),
-              // Play/Pause
-              IconButton(
-                icon: Icon(
-                  _playbackController.isPlaying ? Icons.pause : Icons.play_arrow,
-                  size: 20,
-                  color: EditorTheme.accent,
-                ),
-                tooltip: 'Play/Pause (Space)',
-                onPressed: _togglePlayback,
-                padding: EdgeInsets.zero,
-                constraints:
-                    const BoxConstraints(minWidth: 34, minHeight: 30),
-              ),
-              // Step Frame +1
-              IconButton(
-                icon: const Icon(Icons.skip_next, size: 18),
-                tooltip: 'Next Frame (Right Arrow)',
-                onPressed: () {
-                  _restoreEditorFocus();
-                  _timelineController.stepFrame(1, fps: fps.toDouble());
-                },
-                padding: EdgeInsets.zero,
-                constraints:
-                    const BoxConstraints(minWidth: 30, minHeight: 30),
               ),
             ],
           );
@@ -1084,169 +1125,210 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 8.0),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            IconButton(
-              icon: const Icon(Icons.undo, size: 18),
-              tooltip: 'Undo (Ctrl+Z)',
-              onPressed: () => _timelineController.undo(),
-            ),
-            IconButton(
-              icon: const Icon(Icons.redo, size: 18),
-              tooltip: 'Redo (Ctrl+Y)',
-              onPressed: () => _timelineController.redo(),
-            ),
-            const VerticalDivider(width: 16, indent: 8, endIndent: 8),
-            IconButton(
-              icon: const Icon(Icons.call_split, size: 18),
-              tooltip: 'Split at Playhead (Ctrl+B)',
-              onPressed: () => _timelineController.splitSelectedClipAtPlayhead(),
-            ),
-            IconButton(
-              icon: const Icon(Icons.copy, size: 18),
-              tooltip: 'Duplicate (Ctrl+D)',
-              onPressed: () => _timelineController.duplicateSelectedClip(),
-            ),
-            IconButton(
-              icon: const Icon(Icons.delete, size: 18),
-              tooltip: 'Delete (Del)',
-              onPressed: () => _timelineController.deleteSelectedClip(),
-            ),
-            const VerticalDivider(width: 16, indent: 8, endIndent: 8),
-            OutlinedButton.icon(
-              onPressed: _handleAddTextOverlay,
-              icon: const Icon(Icons.title, size: 16),
-              label: const Text('Add Text', style: TextStyle(fontSize: 12)),
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                side: const BorderSide(color: EditorTheme.border),
-              ),
-            ),
-            const SizedBox(width: 6),
-            PopupMenuButton<String>(
-              tooltip: 'Captions & Subtitles',
-              onSelected: _handleCaptionAction,
-              itemBuilder: (context) => [
-                const PopupMenuItem(
-                  value: 'import_srt',
-                  child: Row(
-                    children: [
-                      Icon(Icons.subtitles, size: 18),
-                      SizedBox(width: 8),
-                      Expanded(child: Text('Import SRT File...')),
-                    ],
+        child: ListenableBuilder(
+          listenable: Listenable.merge([
+            _timelineController,
+            _timelineController.playheadNotifier,
+            _timelineController.hasValidViewportNotifier,
+          ]),
+          builder: (context, _) {
+            final bool hasProject = _currentProject != null;
+            final double measuredViewport =
+                _timelineController.timelineViewportWidth;
+            final double fallbackViewport =
+                (MediaQuery.of(context).size.width -
+                        TimelineTheme.trackHeaderWidth)
+                    .clamp(0.0, double.infinity);
+            final double effectiveFitViewport =
+                _timelineController.hasMeasuredViewport
+                    ? measuredViewport
+                    : (measuredViewport > 0.0
+                          ? measuredViewport
+                          : fallbackViewport);
+            final bool canFit = _timelineController.canFitTimelineForViewport(
+              effectiveFitViewport,
+            );
+
+            return Row(
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.undo, size: 18),
+                  tooltip: 'Undo (Ctrl+Z)',
+                  onPressed: _timelineController.canUndo
+                      ? () => _timelineController.undo()
+                      : null,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.redo, size: 18),
+                  tooltip: 'Redo (Ctrl+Y)',
+                  onPressed: _timelineController.canRedo
+                      ? () => _timelineController.redo()
+                      : null,
+                ),
+                const VerticalDivider(width: 16, indent: 8, endIndent: 8),
+                IconButton(
+                  icon: const Icon(Icons.call_split, size: 18),
+                  tooltip: 'Split at Playhead (Ctrl+B)',
+                  onPressed: _timelineController.canSplitAtPlayhead
+                      ? () => _timelineController.splitSelectedClipAtPlayhead()
+                      : null,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.copy, size: 18),
+                  tooltip: 'Duplicate (Ctrl+D)',
+                  onPressed: _timelineController.canDuplicateSelectedClips
+                      ? () => _timelineController.duplicateSelectedClip()
+                      : null,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.delete, size: 18),
+                  tooltip: 'Delete (Del)',
+                  onPressed: _timelineController.canDeleteSelectedClips
+                      ? () => _timelineController.deleteSelectedClip()
+                      : null,
+                ),
+                const VerticalDivider(width: 16, indent: 8, endIndent: 8),
+                OutlinedButton.icon(
+                  onPressed: hasProject ? _handleAddTextOverlay : null,
+                  icon: const Icon(Icons.title, size: 16),
+                  label: const Text('Add Text', style: TextStyle(fontSize: 12)),
+                  style: OutlinedButton.styleFrom(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    side: const BorderSide(color: EditorTheme.border),
                   ),
                 ),
-                const PopupMenuItem(
-                  value: 'import_ai',
-                  child: Row(
-                    children: [
-                      Icon(Icons.auto_awesome, size: 18),
-                      SizedBox(width: 8),
-                      Expanded(child: Text('Import from AI Clip Studio')),
-                    ],
+                const SizedBox(width: 6),
+                PopupMenuButton<String>(
+                  enabled: hasProject,
+                  tooltip: 'Captions & Subtitles',
+                  onSelected: _handleCaptionAction,
+                  itemBuilder: (context) => [
+                    const PopupMenuItem(
+                      value: 'import_srt',
+                      child: Row(
+                        children: [
+                          Icon(Icons.subtitles, size: 18),
+                          SizedBox(width: 8),
+                          Expanded(child: Text('Import SRT File...')),
+                        ],
+                      ),
+                    ),
+                    const PopupMenuItem(
+                      value: 'import_ai',
+                      child: Row(
+                        children: [
+                          Icon(Icons.auto_awesome, size: 18),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text('Import from AI Clip Studio'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const PopupMenuItem(
+                      value: 'import_whisper',
+                      child: Row(
+                        children: [
+                          Icon(Icons.description, size: 18),
+                          SizedBox(width: 8),
+                          Expanded(child: Text('Import Whisper JSON...')),
+                        ],
+                      ),
+                    ),
+                  ],
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      border: Border.all(color: EditorTheme.border),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.subtitles, size: 16),
+                        SizedBox(width: 6),
+                        Text('Captions', style: TextStyle(fontSize: 12)),
+                        Icon(Icons.arrow_drop_down, size: 16),
+                      ],
+                    ),
                   ),
                 ),
-                const PopupMenuItem(
-                  value: 'import_whisper',
-                  child: Row(
-                    children: [
-                      Icon(Icons.description, size: 18),
-                      SizedBox(width: 8),
-                      Expanded(child: Text('Import Whisper JSON...')),
-                    ],
+                const SizedBox(width: 6),
+                OutlinedButton.icon(
+                  key: const ValueKey('toolbar_export_button'),
+                  onPressed: hasProject ? _handleExportTimeline : null,
+                  icon: const Icon(Icons.file_download, size: 16),
+                  label: const Text('Export', style: TextStyle(fontSize: 12)),
+                  style: OutlinedButton.styleFrom(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    side: const BorderSide(color: EditorTheme.border),
                   ),
+                ),
+                const VerticalDivider(width: 16, indent: 8, endIndent: 8),
+                IconButton(
+                  icon: Icon(
+                    _timelineController.isSnappingEnabled
+                        ? Icons.straighten
+                        : Icons.straighten_outlined,
+                    size: 18,
+                    color: _timelineController.isSnappingEnabled
+                        ? EditorTheme.accent
+                        : EditorTheme.textMuted,
+                  ),
+                  tooltip: _timelineController.isSnappingEnabled
+                      ? 'Snapping Enabled (Click to Disable)'
+                      : 'Snapping Disabled (Click to Enable)',
+                  onPressed: hasProject
+                      ? () {
+                          setState(() {
+                            _timelineController.toggleSnapping();
+                          });
+                        }
+                      : null,
+                ),
+                const VerticalDivider(width: 16, indent: 8, endIndent: 8),
+                IconButton(
+                  icon: const Icon(Icons.zoom_out, size: 18),
+                  tooltip: 'Zoom Out',
+                  onPressed: _timelineController.canZoomOut
+                      ? () {
+                          _restoreEditorFocus();
+                          _timelineController.setZoomLevel(
+                            _timelineController.zoomLevel * 0.8,
+                          );
+                        }
+                      : null,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.zoom_in, size: 18),
+                  tooltip: 'Zoom In',
+                  onPressed: _timelineController.canZoomIn
+                      ? () {
+                          _restoreEditorFocus();
+                          _timelineController.setZoomLevel(
+                            _timelineController.zoomLevel * 1.2,
+                          );
+                        }
+                      : null,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.fit_screen, size: 18),
+                  tooltip: 'Fit Timeline',
+                  onPressed: canFit
+                      ? () {
+                          _restoreEditorFocus();
+                          _timelineController.fitTimeline(effectiveFitViewport);
+                        }
+                      : null,
                 ),
               ],
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  border: Border.all(color: EditorTheme.border),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.subtitles, size: 16),
-                    SizedBox(width: 6),
-                    Text('Captions', style: TextStyle(fontSize: 12)),
-                    Icon(Icons.arrow_drop_down, size: 16),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            OutlinedButton.icon(
-              key: const ValueKey('toolbar_export_button'),
-              onPressed: _handleExportTimeline,
-              icon: const Icon(Icons.file_download, size: 16),
-              label: const Text('Export', style: TextStyle(fontSize: 12)),
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                side: const BorderSide(color: EditorTheme.border),
-              ),
-            ),
-            const VerticalDivider(width: 16, indent: 8, endIndent: 8),
-            IconButton(
-              icon: Icon(
-                _timelineController.isSnappingEnabled
-                    ? Icons.straighten
-                    : Icons.straighten_outlined,
-                size: 18,
-                color: _timelineController.isSnappingEnabled
-                    ? EditorTheme.accent
-                    : EditorTheme.textMuted,
-              ),
-              tooltip: _timelineController.isSnappingEnabled
-                  ? 'Snapping Enabled (Click to Disable)'
-                  : 'Snapping Disabled (Click to Enable)',
-              onPressed: () {
-                setState(() {
-                  _timelineController.toggleSnapping();
-                });
-              },
-            ),
-            const VerticalDivider(width: 16, indent: 8, endIndent: 8),
-            IconButton(
-              icon: const Icon(Icons.zoom_out, size: 18),
-              tooltip: 'Zoom Out',
-              onPressed: () {
-                _restoreEditorFocus();
-                _timelineController.setZoomLevel(
-                  _timelineController.zoomLevel * 0.8,
-                );
-              },
-            ),
-            IconButton(
-              icon: const Icon(Icons.zoom_in, size: 18),
-              tooltip: 'Zoom In',
-              onPressed: () {
-                _restoreEditorFocus();
-                _timelineController.setZoomLevel(
-                  _timelineController.zoomLevel * 1.2,
-                );
-              },
-            ),
-            IconButton(
-              icon: const Icon(Icons.fit_screen, size: 18),
-              tooltip: 'Fit Timeline',
-              onPressed: () {
-                _restoreEditorFocus();
-                final double measuredViewport =
-                    _timelineController.timelineViewportWidth;
-                final double fallbackViewport =
-                    (MediaQuery.of(context).size.width -
-                            TimelineTheme.trackHeaderWidth)
-                        .clamp(1.0, double.infinity);
-                _timelineController.fitTimeline(
-                  measuredViewport > 0.0 ? measuredViewport : fallbackViewport,
-                );
-              },
-            ),
-          ],
+            );
+          },
         ),
       ),
       ),

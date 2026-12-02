@@ -26,6 +26,7 @@ class TimelineController extends ChangeNotifier {
   double _scrollOffset = 0.0;
   double _playheadPosition = 0.0; // In seconds
   double _timelineViewportWidth = 0.0;
+  bool _hasMeasuredViewport = false;
   final Set<String> _selectedClipIds = <String>{};
   String? _primarySelectedClipId;
   String? _anchorClipId;
@@ -34,6 +35,11 @@ class TimelineController extends ChangeNotifier {
   /// Isolates playhead movement from project/clip structure rebuilds.
   final ValueNotifier<double> playheadNotifier = ValueNotifier<double>(0.0);
   ValueListenable<double> get playheadListenable => playheadNotifier;
+
+  /// Notifier updated post-frame when tracks viewport validity (`width > 0`) changes.
+  final ValueNotifier<bool> hasValidViewportNotifier = ValueNotifier<bool>(false);
+  ValueListenable<bool> get hasValidViewportListenable =>
+      hasValidViewportNotifier;
 
   // Transient state for dragging
   TimelineClip? _dragInitialClip;
@@ -88,12 +94,42 @@ class TimelineController extends ChangeNotifier {
   double get scrollOffset => _scrollOffset;
   double get playheadPosition => _playheadPosition;
   double get timelineViewportWidth => _timelineViewportWidth;
+  bool get hasMeasuredViewport => _hasMeasuredViewport;
+
+  bool get canUndo => history.canUndo;
+  bool get canRedo => history.canRedo;
+  bool get canZoomOut => _project != null && _zoomLevel > minZoom + 1e-6;
+  bool get canZoomIn => _project != null && _zoomLevel < maxZoom - 1e-6;
+  bool get canFitTimeline => canFitTimelineForViewport(_timelineViewportWidth);
+  bool get canStepBackward =>
+      _project != null && totalTimelineDuration > 0.0 && _playheadPosition > 1e-6;
+  bool get canStepForward =>
+      _project != null &&
+      totalTimelineDuration > 0.0 &&
+      _playheadPosition < totalTimelineDuration - 1e-6;
+
+  /// Returns whether Fit Timeline can execute for the given [viewportWidth].
+  bool canFitTimelineForViewport(double viewportWidth) {
+    return _project != null &&
+        totalTimelineDuration > 0.0 &&
+        viewportWidth.isFinite &&
+        viewportWidth > 0.0;
+  }
 
   /// Records the current tracks viewport width measured by [InteractiveTimeline]
   /// without notifying listeners.
   void updateViewportWidth(double width) {
+    _hasMeasuredViewport = true;
     _timelineViewportWidth =
         (width.isFinite && width > 0.0) ? width : 0.0;
+  }
+
+  /// Synchronizes [hasValidViewportNotifier] outside layout/build when viewport validity flips.
+  void syncViewportValidityNotification() {
+    final bool isValid = _timelineViewportWidth > 0.0;
+    if (hasValidViewportNotifier.value != isValid) {
+      hasValidViewportNotifier.value = isValid;
+    }
   }
 
   /// Active primary clip ID for properties inspection (backward-compatible).
@@ -738,66 +774,90 @@ class TimelineController extends ChangeNotifier {
     }
   }
 
-  void splitSelectedClipAtPlayhead() {
+  ({TimelineTrack track, TimelineClip clip})? _resolveSplitTarget() {
+    if (_project == null) return null;
+
     TimelineClip? targetClip = getSelectedClip();
     TimelineTrack? targetTrack = getTrackForSelectedClip();
 
     if (targetClip == null || targetTrack == null) {
       // Fallback: If no clip is currently selected, find the topmost eligible clip under the playhead.
-      if (_project != null) {
-        for (final track in _project!.tracks) {
-          if (track.isLocked) continue;
-          for (final clip in track.clips) {
-            final start = clip.timelineStartTime;
-            final end = start + clip.timelineDuration;
-            if (_playheadPosition >= start && _playheadPosition <= end) {
-              targetClip = clip;
-              targetTrack = track;
-              break;
-            }
+      for (final track in _project!.tracks) {
+        if (track.isLocked) continue;
+        for (final clip in track.clips) {
+          final start = clip.timelineStartTime;
+          final end = start + clip.timelineDuration;
+          if (_playheadPosition >= start && _playheadPosition <= end) {
+            targetClip = clip;
+            targetTrack = track;
+            break;
           }
-          if (targetClip != null) break;
         }
+        if (targetClip != null) break;
       }
     }
 
-    if (targetClip != null && targetTrack != null && !targetTrack.isLocked) {
-      final speed = targetClip.playbackSpeed > 0 ? targetClip.playbackSpeed : 1.0;
-      final minDeltaTimeline = 0.05 / speed;
-      final minSplit = targetClip.timelineStartTime + minDeltaTimeline;
-      final maxSplit = targetClip.timelineStartTime + targetClip.timelineDuration - minDeltaTimeline;
-
-      // Ensure playhead is strictly within valid clip boundaries
-      if (_playheadPosition >= minSplit && _playheadPosition <= maxSplit) {
-        final command = SplitClipCommand(
-          track: targetTrack,
-          originalClip: targetClip,
-          splitTimeInTimeline: _playheadPosition,
-        );
-        executeCommand(command);
-
-        // Preserve selection continuity: select the right split clip
-        selectClip(command.rightClip.id);
-      }
+    if (targetClip == null || targetTrack == null || targetTrack.isLocked) {
+      return null;
     }
+
+    final speed = targetClip.playbackSpeed > 0 ? targetClip.playbackSpeed : 1.0;
+    final minDeltaTimeline = 0.05 / speed;
+    final minSplit = targetClip.timelineStartTime + minDeltaTimeline;
+    final maxSplit =
+        targetClip.timelineStartTime + targetClip.timelineDuration - minDeltaTimeline;
+
+    // Ensure playhead is strictly within valid clip boundaries
+    if (_playheadPosition < minSplit || _playheadPosition > maxSplit) {
+      return null;
+    }
+    return (track: targetTrack, clip: targetClip);
   }
 
-  /// Deletes all currently selected clips.
-  /// If multiple clips are selected, combines into a [CompositeCommand] for atomic undo/redo.
-  void deleteSelectedClips() {
-    if (_project == null || _selectedClipIds.isEmpty) return;
+  /// Returns whether a clip can currently be split at [playheadPosition].
+  bool get canSplitAtPlayhead => _resolveSplitTarget() != null;
 
-    final commands = <TimelineCommand>[];
+  void splitSelectedClipAtPlayhead() {
+    final target = _resolveSplitTarget();
+    if (target == null) return;
+
+    final command = SplitClipCommand(
+      track: target.track,
+      originalClip: target.clip,
+      splitTimeInTimeline: _playheadPosition,
+    );
+    executeCommand(command);
+
+    // Preserve selection continuity: select the right split clip
+    selectClip(command.rightClip.id);
+  }
+
+  List<({TimelineTrack track, TimelineClip clip})> _resolveDeletableClips() {
+    if (_project == null || _selectedClipIds.isEmpty) return const [];
+    final targets = <({TimelineTrack track, TimelineClip clip})>[];
     for (final track in _project!.tracks) {
       if (track.isLocked) continue;
       for (final clip in track.clips) {
         if (_selectedClipIds.contains(clip.id)) {
-          commands.add(DeleteClipCommand(track: track, clip: clip));
+          targets.add((track: track, clip: clip));
         }
       }
     }
+    return targets;
+  }
 
-    if (commands.isEmpty) return;
+  /// Returns whether at least one selected clip on an unlocked track can be deleted.
+  bool get canDeleteSelectedClips => _resolveDeletableClips().isNotEmpty;
+
+  /// Deletes all currently selected clips.
+  /// If multiple clips are selected, combines into a [CompositeCommand] for atomic undo/redo.
+  void deleteSelectedClips() {
+    final targets = _resolveDeletableClips();
+    if (targets.isEmpty) return;
+
+    final commands = [
+      for (final t in targets) DeleteClipCommand(track: t.track, clip: t.clip),
+    ];
 
     if (commands.length == 1) {
       executeCommand(commands.first);
@@ -817,16 +877,12 @@ class TimelineController extends ChangeNotifier {
     deleteSelectedClips();
   }
 
-  /// Duplicates all currently selected clips into non-overlapping slots.
-  /// If multiple clips are selected, combines into a [CompositeCommand] for atomic undo/redo,
-  /// and updates selection to the new duplicated clips.
-  /// Returns the newly created clips (empty if locked or no valid placement is available).
-  List<TimelineClip> duplicateSelectedClips({
-    double maxEndTime = double.infinity,
-  }) {
-    if (_project == null || _selectedClipIds.isEmpty) return const [];
+  List<({TimelineTrack track, TimelineClip clip, double targetStartTime})>?
+      _resolveDuplicatePlacements({double maxEndTime = double.infinity}) {
+    if (_project == null || _selectedClipIds.isEmpty) return null;
 
-    final commands = <DuplicateClipCommand>[];
+    final placements =
+        <({TimelineTrack track, TimelineClip clip, double targetStartTime})>[];
     for (final track in _project!.tracks) {
       if (track.isLocked) continue;
       final reservedIntervals = <({double start, double end})>[];
@@ -843,20 +899,43 @@ class TimelineController extends ChangeNotifier {
           maxEndTime: maxEndTime,
         );
         if (targetStart == null) {
-          return const [];
+          return null;
         }
         reservedIntervals.add((start: targetStart, end: targetStart + duration));
-        commands.add(
-          DuplicateClipCommand(
-            track: track,
-            originalClip: clip,
-            targetStartTime: targetStart,
-          ),
-        );
+        placements.add((
+          track: track,
+          clip: clip,
+          targetStartTime: targetStart,
+        ));
       }
     }
 
-    if (commands.isEmpty) return const [];
+    if (placements.isEmpty) return null;
+    return placements;
+  }
+
+  /// Returns whether the currently selected clip(s) can be duplicated cleanly.
+  bool get canDuplicateSelectedClips => _resolveDuplicatePlacements() != null;
+
+  /// Duplicates all currently selected clips into non-overlapping slots.
+  /// If multiple clips are selected, combines into a [CompositeCommand] for atomic undo/redo,
+  /// and updates selection to the new duplicated clips.
+  /// Returns the newly created clips (empty if locked or no valid placement is available).
+  List<TimelineClip> duplicateSelectedClips({
+    double maxEndTime = double.infinity,
+  }) {
+    final placements = _resolveDuplicatePlacements(maxEndTime: maxEndTime);
+    if (placements == null) return const [];
+
+    final commands = placements
+        .map(
+          (p) => DuplicateClipCommand(
+            track: p.track,
+            originalClip: p.clip,
+            targetStartTime: p.targetStartTime,
+          ),
+        )
+        .toList();
 
     if (commands.length == 1) {
       executeCommand(commands.first);
@@ -1422,33 +1501,19 @@ class TimelineController extends ChangeNotifier {
   }
 
   void fitTimeline(double viewportWidth) {
-    if (_project == null ||
-        viewportWidth <= 0.0 ||
-        viewportWidth.isNaN ||
-        viewportWidth.isInfinite) {
+    if (!canFitTimelineForViewport(viewportWidth)) {
       return;
     }
 
-    double maxDuration = 0.0;
-    for (var track in _project!.tracks) {
-      for (var clip in track.clips) {
-        final end = clip.timelineStartTime + clip.timelineDuration;
-        if (end > maxDuration) {
-          maxDuration = end;
-        }
-      }
-    }
+    final double maxDuration = totalTimelineDuration;
+    // Base zoom level based on pixelsPerSecond in InteractiveTimeline
+    const double pixelsPerSecond = 100.0;
+    double newZoom = viewportWidth / (maxDuration * pixelsPerSecond);
 
-    if (maxDuration > 0) {
-      // Base zoom level based on pixelsPerSecond in InteractiveTimeline
-      const double pixelsPerSecond = 100.0;
-      double newZoom = viewportWidth / (maxDuration * pixelsPerSecond);
+    // Allow a small padding
+    newZoom *= 0.95;
 
-      // Allow a small padding
-      newZoom *= 0.95;
-
-      setZoomAndScrollOffset(newZoom.clamp(minZoom, maxZoom), 0.0);
-    }
+    setZoomAndScrollOffset(newZoom.clamp(minZoom, maxZoom), 0.0);
   }
 
   /// Snaps a playhead time to clip boundaries, timeline start (0.0), and total timeline duration.
@@ -1775,6 +1840,7 @@ class TimelineController extends ChangeNotifier {
 
   @override
   void dispose() {
+    hasValidViewportNotifier.dispose();
     snapGuideNotifier.dispose();
     playheadNotifier.dispose();
     super.dispose();
