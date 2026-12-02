@@ -837,6 +837,8 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
           _timelineController.undo(),
       const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
           _timelineController.redo(),
+      const SingleActivator(LogicalKeyboardKey.keyZ, control: true, shift: true):
+          () => _timelineController.redo(),
       const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
           _timelineController.splitSelectedClipAtPlayhead(),
       const SingleActivator(LogicalKeyboardKey.keyD, control: true): () =>
@@ -859,6 +861,8 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
       const SingleActivator(LogicalKeyboardKey.keyS): () =>
           _timelineController.splitSelectedClipAtPlayhead(),
       const SingleActivator(LogicalKeyboardKey.delete): () =>
+          _timelineController.deleteSelectedClip(),
+      const SingleActivator(LogicalKeyboardKey.backspace): () =>
           _timelineController.deleteSelectedClip(),
       const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
           _timelineController.stepFrame(-1, fps: fps),
@@ -1042,7 +1046,10 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                     // Properties panel
                     SizedBox(
                       width: 260,
-                      child: PropertiesPanel(controller: _timelineController),
+                      child: PropertiesPanel(
+                        controller: _timelineController,
+                        onRequestEditorFocus: _restoreEditorFocus,
+                      ),
                     ),
                   ],
                 ),

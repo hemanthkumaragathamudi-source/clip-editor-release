@@ -1,12 +1,18 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../controllers/timeline_controller.dart';
 import '../models/project_models.dart';
 import '../theme/editor_theme.dart';
 
 class PropertiesPanel extends StatefulWidget {
   final TimelineController controller;
+  final VoidCallback? onRequestEditorFocus;
 
-  const PropertiesPanel({super.key, required this.controller});
+  const PropertiesPanel({
+    super.key,
+    required this.controller,
+    this.onRequestEditorFocus,
+  });
 
   @override
   State<PropertiesPanel> createState() => _PropertiesPanelState();
@@ -139,9 +145,43 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
     }
   }
 
+  void _restoreEditorFocus({bool postFrame = false}) {
+    final callback = widget.onRequestEditorFocus;
+    if (callback == null) return;
+    if (postFrame) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          callback();
+        }
+      });
+    } else {
+      callback();
+    }
+  }
+
+  KeyEventResult _handlePanelEscapeKey(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_projectNameFocusNode.hasFocus) {
+        _commitProjectName();
+        _projectNameFocusNode.unfocus();
+      } else {
+        widget.controller.commitPropertyEdit();
+        FocusManager.instance.primaryFocus?.unfocus();
+      }
+      _restoreEditorFocus();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _handlePanelEscapeKey,
+      child: ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
         final project = widget.controller.project;
@@ -224,6 +264,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
           ),
         );
       },
+      ),
     );
   }
 
@@ -262,7 +303,11 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
               widget.controller.updateProjectName(trimmed);
             }
           },
-          onSubmitted: (_) => _commitProjectName(),
+          onSubmitted: (_) {
+            _commitProjectName();
+            _projectNameFocusNode.unfocus();
+            _restoreEditorFocus();
+          },
         ),
         const SizedBox(height: 12),
         _buildPropertyRow('Format Version', 'v${project.formatVersion}'),
@@ -364,6 +409,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         track.isLocked,
         clip,
         (val) => clip.copyWith(posX: val),
+        defaultValue: 0.0,
       ),
       _buildSliderRow(
         'Position Y',
@@ -373,6 +419,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         track.isLocked,
         clip,
         (val) => clip.copyWith(posY: val),
+        defaultValue: 0.0,
       ),
       _buildSliderRow(
         'Scale',
@@ -382,6 +429,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         track.isLocked,
         clip,
         (val) => clip.copyWith(scale: val),
+        defaultValue: 1.0,
       ),
       _buildSliderRow(
         'Rotation',
@@ -391,6 +439,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         track.isLocked,
         clip,
         (val) => clip.copyWith(rotation: val),
+        defaultValue: 0.0,
       ),
       _buildSliderRow(
         'Opacity',
@@ -400,6 +449,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         track.isLocked,
         clip,
         (val) => clip.copyWith(opacity: val),
+        defaultValue: 1.0,
       ),
       const SizedBox(height: 12),
       _buildSectionHeader('Playback & Audio'),
@@ -411,6 +461,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         track.isLocked,
         clip,
         (val) => clip.copyWith(playbackSpeed: val),
+        defaultValue: 1.0,
       ),
       _buildSliderRow(
         'Volume',
@@ -420,6 +471,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         track.isLocked,
         clip,
         (val) => clip.copyWith(volume: val),
+        defaultValue: 1.0,
       ),
     ];
   }
@@ -449,6 +501,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         track.isLocked,
         clip,
         (val) => clip.copyWith(volume: val),
+        defaultValue: 1.0,
       ),
       SwitchListTile(
         title: const Text('Mute', style: TextStyle(fontSize: 12)),
@@ -457,9 +510,12 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         contentPadding: EdgeInsets.zero,
         onChanged: track.isLocked
             ? null
-            : (val) => widget.controller.updateClipProperties(
-                clip.copyWith(isMuted: val),
-              ),
+            : (val) {
+                widget.controller.updateClipProperties(
+                  clip.copyWith(isMuted: val),
+                );
+                _restoreEditorFocus();
+              },
       ),
       _buildSliderRow(
         'Fade In',
@@ -469,6 +525,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         track.isLocked,
         clip,
         (val) => clip.copyWith(fadeInSeconds: val),
+        defaultValue: 0.0,
       ),
       _buildSliderRow(
         'Fade Out',
@@ -478,6 +535,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         track.isLocked,
         clip,
         (val) => clip.copyWith(fadeOutSeconds: val),
+        defaultValue: 0.0,
       ),
     ];
   }
@@ -532,7 +590,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         (startTime + 60.0).clamp(60.0, double.infinity),
         track.isLocked,
         clip,
-        (val) => clip.copyWith(timelineStartTime: val),
+        (val) => (widget.controller.getSelectedClip() ?? clip)
+            .copyWith(timelineStartTime: val),
       ),
       _buildSliderRow(
         'Duration',
@@ -541,14 +600,18 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         30.0,
         track.isLocked,
         clip,
-        (val) => clip.copyWith(
-          sourceDuration: val,
-          captionConfig: CaptionSegment(
-            text: captionConfig.text,
-            startOffset: captionConfig.startOffset,
-            duration: val,
-          ),
-        ),
+        (val) {
+          final latestClip = widget.controller.getSelectedClip() ?? clip;
+          final latestCaption = latestClip.captionConfig ?? captionConfig;
+          return latestClip.copyWith(
+            sourceDuration: val,
+            captionConfig: CaptionSegment(
+              text: latestCaption.text,
+              startOffset: latestCaption.startOffset,
+              duration: val,
+            ),
+          );
+        },
       ),
     ];
   }
@@ -604,11 +667,15 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
             ? null
             : (val) {
                 if (val != null) {
+                  final latestClip =
+                      widget.controller.getSelectedClip() ?? clip;
+                  final latestConfig = latestClip.textConfig ?? textConfig;
                   widget.controller.updateClipProperties(
-                    clip.copyWith(
-                      textConfig: textConfig.copyWith(fontFamily: val),
+                    latestClip.copyWith(
+                      textConfig: latestConfig.copyWith(fontFamily: val),
                     ),
                   );
+                  _restoreEditorFocus(postFrame: true);
                 }
               },
       ),
@@ -620,7 +687,13 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         72.0,
         track.isLocked,
         clip,
-        (val) => clip.copyWith(textConfig: textConfig.copyWith(fontSize: val)),
+        (val) {
+          final latestClip = widget.controller.getSelectedClip() ?? clip;
+          final latestConfig = latestClip.textConfig ?? textConfig;
+          return latestClip.copyWith(
+            textConfig: latestConfig.copyWith(fontSize: val),
+          );
+        },
       ),
       const SizedBox(height: 8),
       _buildPropertyRow('Color Hex', textConfig.colorHex),
@@ -642,11 +715,15 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
             ? null
             : (val) {
                 if (val != null) {
+                  final latestClip =
+                      widget.controller.getSelectedClip() ?? clip;
+                  final latestConfig = latestClip.textConfig ?? textConfig;
                   widget.controller.updateClipProperties(
-                    clip.copyWith(
-                      textConfig: textConfig.copyWith(alignment: val),
+                    latestClip.copyWith(
+                      textConfig: latestConfig.copyWith(alignment: val),
                     ),
                   );
+                  _restoreEditorFocus(postFrame: true);
                 }
               },
       ),
@@ -658,7 +735,14 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         1.0,
         track.isLocked,
         clip,
-        (val) => clip.copyWith(textConfig: textConfig.copyWith(xPos: val)),
+        (val) {
+          final latestClip = widget.controller.getSelectedClip() ?? clip;
+          final latestConfig = latestClip.textConfig ?? textConfig;
+          return latestClip.copyWith(
+            textConfig: latestConfig.copyWith(xPos: val),
+          );
+        },
+        defaultValue: 0.5,
       ),
       _buildSliderRow(
         'Position Y',
@@ -667,7 +751,14 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         1.0,
         track.isLocked,
         clip,
-        (val) => clip.copyWith(textConfig: textConfig.copyWith(yPos: val)),
+        (val) {
+          final latestClip = widget.controller.getSelectedClip() ?? clip;
+          final latestConfig = latestClip.textConfig ?? textConfig;
+          return latestClip.copyWith(
+            textConfig: latestConfig.copyWith(yPos: val),
+          );
+        },
+        defaultValue: 0.5,
       ),
     ];
   }
@@ -755,8 +846,9 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
     double max,
     bool isLocked,
     TimelineClip clip,
-    TimelineClip Function(double) buildUpdatedClip,
-  ) {
+    TimelineClip Function(double) buildUpdatedClip, {
+    double? defaultValue,
+  }) {
     return _CoalescedSliderRow(
       controller: widget.controller,
       label: label,
@@ -766,6 +858,8 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
       isLocked: isLocked,
       clip: clip,
       buildUpdatedClip: buildUpdatedClip,
+      defaultValue: defaultValue,
+      onRequestEditorFocus: widget.onRequestEditorFocus,
     );
   }
 }
@@ -779,6 +873,8 @@ class _CoalescedSliderRow extends StatefulWidget {
   final bool isLocked;
   final TimelineClip clip;
   final TimelineClip Function(double) buildUpdatedClip;
+  final double? defaultValue;
+  final VoidCallback? onRequestEditorFocus;
 
   const _CoalescedSliderRow({
     required this.controller,
@@ -789,6 +885,8 @@ class _CoalescedSliderRow extends StatefulWidget {
     required this.isLocked,
     required this.clip,
     required this.buildUpdatedClip,
+    this.defaultValue,
+    this.onRequestEditorFocus,
   });
 
   @override
@@ -811,6 +909,11 @@ class _CoalescedSliderRowState extends State<_CoalescedSliderRow> {
   @override
   Widget build(BuildContext context) {
     final clampedVal = widget.value.clamp(widget.min, widget.max);
+    final bool canReset = widget.defaultValue != null &&
+        !widget.isLocked &&
+        (clampedVal - widget.defaultValue!.clamp(widget.min, widget.max)).abs() >
+            1e-4;
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2.0),
       child: Column(
@@ -826,13 +929,42 @@ class _CoalescedSliderRowState extends State<_CoalescedSliderRow> {
                   color: EditorTheme.textSecondary,
                 ),
               ),
-              Text(
-                clampedVal.toStringAsFixed(2),
-                style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: EditorTheme.textPrimary,
-                ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    clampedVal.toStringAsFixed(2),
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: EditorTheme.textPrimary,
+                    ),
+                  ),
+                  if (canReset) ...[
+                    const SizedBox(width: 4),
+                    Tooltip(
+                      message: 'Reset ${widget.label}',
+                      child: InkWell(
+                        key: ValueKey('reset_property_${widget.label}'),
+                        borderRadius: BorderRadius.circular(3),
+                        onTap: () {
+                          widget.controller.updateClipProperties(
+                            widget.buildUpdatedClip(widget.defaultValue!),
+                          );
+                          widget.onRequestEditorFocus?.call();
+                        },
+                        child: const Padding(
+                          padding: EdgeInsets.all(2.0),
+                          child: Icon(
+                            Icons.restart_alt,
+                            size: 13,
+                            color: EditorTheme.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ],
           ),
@@ -850,6 +982,19 @@ class _CoalescedSliderRowState extends State<_CoalescedSliderRow> {
               child: Focus(
                 canRequestFocus: false,
                 skipTraversal: true,
+                onKeyEvent: (node, event) {
+                  if (event is KeyDownEvent &&
+                      (event.logicalKey == LogicalKeyboardKey.enter ||
+                          event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+                    widget.controller.commitPropertyEdit(
+                      sessionKey: _sessionKey,
+                    );
+                    FocusManager.instance.primaryFocus?.unfocus();
+                    widget.onRequestEditorFocus?.call();
+                    return KeyEventResult.handled;
+                  }
+                  return KeyEventResult.ignored;
+                },
                 onFocusChange: (hasFocus) {
                   if (!hasFocus) {
                     widget.controller.commitPropertyEdit(
@@ -881,6 +1026,7 @@ class _CoalescedSliderRowState extends State<_CoalescedSliderRow> {
                             widget.controller.commitPropertyEdit(
                               sessionKey: _sessionKey,
                             );
+                            widget.onRequestEditorFocus?.call();
                           }
                         },
                 ),
