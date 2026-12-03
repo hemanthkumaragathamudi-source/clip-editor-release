@@ -18,6 +18,7 @@ class _AudioTrackPlaybackState {
   DateTime lastHardResyncTime = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime lastRateAdjustmentTime = DateTime.fromMillisecondsSinceEpoch(0);
   double currentRateNudgeFactor = 1.0;
+  double lastNominalSpeed = 1.0;
   double? lastAppliedVolume;
   bool isBufferingStartup = false;
   DateTime startupBufferStartTime = DateTime.fromMillisecondsSinceEpoch(0);
@@ -233,10 +234,148 @@ class TimelinePlaybackController extends ChangeNotifier {
       _lastKnownProject = timelineController.project;
       resetProjectState();
     }
-    if (!_isPlaying && !_isPreviewScrubbing) {
+    if (_isPreviewScrubbing) return;
+    if (_isPlaying) {
+      // Apply live speed, track visibility, mute, and volume edits without resetting playback clock
+      _syncActivePropertiesDuringPlayback(playbackPositionNotifier.value);
+    } else {
       // Refresh active video, secondary leases, and audio players when project/properties change while paused
       _syncWithTimeline(timelineController.playheadPosition);
     }
+  }
+
+  /// Synchronizes live property changes (playbackSpeed, track visibility, mute, volume)
+  /// during active playback without performing unnecessary seeks or restarts.
+  void _syncActivePropertiesDuringPlayback(double timelinePos) {
+    final currentProj = project;
+    if (currentProj == null) return;
+
+    final totalDuration = getTotalTimelineDuration();
+    if (totalDuration <= 0) {
+      pause();
+      return;
+    }
+
+    _updateVideoTrackLeases();
+
+    // 1. Synchronize primary video clip (slot-0)
+    final fgClip = getActiveClipAt(timelinePos, trackType: 'video');
+    final fgAsset = fgClip != null ? getAssetForClip(fgClip) : null;
+    final bool fgChanged = fgClip?.id != _activeClip?.id;
+    final bool wasImage = _activeAsset?.type == 'image';
+    final bool isNowImage = fgAsset?.type == 'image';
+    final bool fgSourceChanged = fgClip != null &&
+        ((wasImage != isNowImage) ||
+            (!isNowImage &&
+                fgAsset != null &&
+                !fgAsset.isMissing &&
+                fgAsset.path != _currentlyLoadedAssetPath));
+
+    if (fgChanged || fgSourceChanged) {
+      _syncWithTimeline(timelinePos, forceSeek: true);
+      return;
+    }
+
+    if (fgClip != null) {
+      _activeClip = fgClip;
+      _activeAsset = fgAsset;
+      if (fgAsset != null &&
+          fgAsset.path.isNotEmpty &&
+          !fgAsset.isMissing &&
+          fgAsset.type != 'image') {
+        final speed = fgClip.playbackSpeed > 0 ? fgClip.playbackSpeed : 1.0;
+        if ((mediaPlayerService.playbackRate - speed).abs() >= 0.005) {
+          mediaPlayerService.setPlaybackRate(speed);
+        }
+        final videoTrack = getTrackForClip(fgClip);
+        if (videoTrack != null) {
+          _applyVolumeIfChanged(
+            mediaPlayerService,
+            calculateEffectiveVolume(videoTrack, fgClip, timelinePos),
+          );
+        }
+      }
+    }
+
+    // 2. Synchronize secondary video tracks (visibility & rate changes)
+    for (final entry in _activeVideoLeases.entries) {
+      final trackId = entry.key;
+      final lease = entry.value;
+
+      PlayerPoolHandle? handle;
+      for (final h in poolManager.handles.values) {
+        if (h.activeLease?.matches(lease) == true) {
+          handle = h;
+          break;
+        }
+      }
+      if (handle == null) continue;
+
+      TimelineTrack? track;
+      for (final t in currentProj.tracks) {
+        if (t.id == trackId) {
+          track = t;
+          break;
+        }
+      }
+      if (track == null || track.isHidden) {
+        handle.player.pause();
+        _secondaryTrackLoadedAsset[trackId] = null;
+        continue;
+      }
+
+      TimelineClip? secClip;
+      for (final c in track.clips) {
+        if (timelinePos >= c.timelineStartTime &&
+            timelinePos < c.timelineStartTime + c.timelineDuration) {
+          secClip = c;
+          break;
+        }
+      }
+
+      if (secClip == null) {
+        handle.player.pause();
+        continue;
+      }
+
+      final secAsset = getAssetForClip(secClip);
+      if (secAsset == null ||
+          secAsset.path.isEmpty ||
+          secAsset.isMissing ||
+          secAsset.type == 'image') {
+        handle.player.pause();
+        _secondaryTrackLoadedAsset[trackId] = null;
+        continue;
+      }
+
+      final lastPath = _secondaryTrackLoadedAsset[trackId];
+      if (lastPath != secAsset.path) {
+        if (handle.player is NativeMediaPlayerService &&
+            !File(secAsset.path).existsSync()) {
+          secAsset.isMissing = true;
+          _secondaryTrackLoadedAsset[trackId] = null;
+          handle.player.pause();
+          continue;
+        }
+        handle.player.open(secAsset.path);
+        _secondaryTrackLoadedAsset[trackId] = secAsset.path;
+        final speed = secClip.playbackSpeed > 0 ? secClip.playbackSpeed : 1.0;
+        handle.player.setPlaybackRate(speed);
+        handle.player.setVolume(0.0);
+        final sourceTime = mapTimelineToSourceTime(secClip, timelinePos);
+        final seekMs = (sourceTime * 1000).clamp(0, double.infinity).toInt();
+        handle.player.seek(Duration(milliseconds: seekMs));
+        handle.player.play();
+      } else {
+        final speed = secClip.playbackSpeed > 0 ? secClip.playbackSpeed : 1.0;
+        if ((handle.player.playbackRate - speed).abs() >= 0.005) {
+          handle.player.setPlaybackRate(speed);
+        }
+      }
+    }
+
+    // 3. Synchronize audio tracks (hide/unhide, mute, volume, playbackSpeed) without seeking active clips
+    _syncAudioTracks(timelinePos, forceSeek: false);
   }
 
   void _handleScrubSeek(double timelinePos) {
@@ -524,10 +663,15 @@ class TimelinePlaybackController extends ChangeNotifier {
       final asset = getAssetForClip(clip);
       _activeAsset = asset;
 
-      if (asset == null || asset.path.isEmpty || asset.isMissing) {
-        if (_currentlyLoadedAssetPath != null) {
+      if (asset == null ||
+          asset.path.isEmpty ||
+          asset.isMissing ||
+          asset.type == 'image') {
+        // Missing/unlinked or still-image clips do not drive the video decoder.
+        if (_currentlyLoadedAssetPath != null || asset?.type == 'image') {
           mediaPlayerService.pause();
           _currentlyLoadedAssetPath = null;
+          _lastAppliedVolume = null;
         }
       } else {
         final sourceTime = mapTimelineToSourceTime(clip, timelineTime);
@@ -624,7 +768,10 @@ class TimelinePlaybackController extends ChangeNotifier {
 
       if (secClip != null) {
         final asset = getAssetForClip(secClip);
-        if (asset == null || asset.path.isEmpty || asset.isMissing) {
+        if (asset == null ||
+            asset.path.isEmpty ||
+            asset.isMissing ||
+            asset.type == 'image') {
           handle.player.pause();
           _secondaryTrackLoadedAsset[trackId] = null;
         } else {
@@ -696,7 +843,7 @@ class TimelinePlaybackController extends ChangeNotifier {
     }
 
     for (final track in audioTracks) {
-      // If track is hidden, pause its player if any
+      // If track is hidden, pause its player and clear active clip so unhiding re-syncs cleanly
       if (track.isHidden) {
         final player = _audioTrackPlayers[track.id];
         final state = _audioTrackStates[track.id];
@@ -706,6 +853,7 @@ class TimelinePlaybackController extends ChangeNotifier {
         }
         if (state != null) {
           state.lastAppliedVolume = 0.0;
+          state.currentClipId = null;
         }
         continue;
       }
@@ -774,7 +922,14 @@ class TimelinePlaybackController extends ChangeNotifier {
       );
 
       final speed = activeAudioClip.playbackSpeed > 0 ? activeAudioClip.playbackSpeed : 1.0;
-      player.setPlaybackRate(speed);
+      if (forceSeek ||
+          assetChanged ||
+          clipChanged ||
+          (state.lastNominalSpeed - speed).abs() >= 0.005) {
+        state.lastNominalSpeed = speed;
+        state.currentRateNudgeFactor = 1.0;
+        player.setPlaybackRate(speed);
+      }
 
       if (forceSeek || assetChanged || clipChanged) {
         player.seek(Duration(milliseconds: seekMs));
@@ -782,6 +937,7 @@ class TimelinePlaybackController extends ChangeNotifier {
         state.filteredDriftSeconds = 0.0;
         state.sustainedHardDesyncCount = 0;
         state.currentRateNudgeFactor = 1.0;
+        state.lastNominalSpeed = speed;
         state.lastRateAdjustmentTime = DateTime.fromMillisecondsSinceEpoch(0);
         state.lastHardResyncTime = DateTime.fromMillisecondsSinceEpoch(0);
       }
@@ -1028,6 +1184,10 @@ class TimelinePlaybackController extends ChangeNotifier {
         }
       }
       if (secClip != null) {
+        final secAsset = getAssetForClip(secClip);
+        if (secAsset == null || secAsset.isMissing || secAsset.type == 'image') {
+          continue;
+        }
         final expectedSec = mapTimelineToSourceTime(secClip, timelinePos);
         final actualSec = handle.player.position.inMicroseconds / 1000000.0;
         final drift = actualSec - expectedSec;
@@ -1161,24 +1321,34 @@ class TimelinePlaybackController extends ChangeNotifier {
 
     // Startup buffering check: wait for native player position to advance before running ahead
     if (_isStartingUp) {
-      final playerPos = mediaPlayerService.position;
-      final elapsedSinceStart = DateTime.now().difference(_playbackStartTime).inMilliseconds;
-      if (playerPos > Duration.zero || elapsedSinceStart >= 350) {
+      if (_activeClip == null ||
+          _activeAsset == null ||
+          _activeAsset!.isMissing ||
+          _activeAsset!.type == 'image') {
         _isStartingUp = false;
-        if (playerPos > Duration.zero && _activeClip != null) {
-          final actualSec = playerPos.inMicroseconds / 1000000.0;
-          final timelineFromPlayer = mapSourceToTimelineTime(_activeClip!, actualSec);
-          if ((timelineFromPlayer - playbackPositionNotifier.value).abs() > 0.020) {
-            playbackPositionNotifier.value = timelineFromPlayer;
-          }
-        }
         _stopwatch.reset();
         _stopwatch.start();
         _lastStopwatchMs = 0;
       } else {
-        // Still in startup buffering; hold master clock
-        _lastStopwatchMs = _stopwatch.elapsedMilliseconds;
-        return;
+        final playerPos = mediaPlayerService.position;
+        final elapsedSinceStart = DateTime.now().difference(_playbackStartTime).inMilliseconds;
+        if (playerPos > Duration.zero || elapsedSinceStart >= 350) {
+          _isStartingUp = false;
+          if (playerPos > Duration.zero && _activeClip != null) {
+            final actualSec = playerPos.inMicroseconds / 1000000.0;
+            final timelineFromPlayer = mapSourceToTimelineTime(_activeClip!, actualSec);
+            if ((timelineFromPlayer - playbackPositionNotifier.value).abs() > 0.020) {
+              playbackPositionNotifier.value = timelineFromPlayer;
+            }
+          }
+          _stopwatch.reset();
+          _stopwatch.start();
+          _lastStopwatchMs = 0;
+        } else {
+          // Still in startup buffering; hold master clock
+          _lastStopwatchMs = _stopwatch.elapsedMilliseconds;
+          return;
+        }
       }
     }
 
@@ -1221,6 +1391,9 @@ class TimelinePlaybackController extends ChangeNotifier {
         mediaPlayerService.pause();
         notifyListeners();
       }
+    } else if (_activeAsset?.type == 'image') {
+      // Image clips do not advance a primary video decoder; sync secondary video tracks only.
+      _syncSecondaryVideoPlayers(newPos);
     } else {
       // Still playing current video clip; smoothly update fade/volume & check drift
       final videoTrack = getTrackForClip(currentClip);

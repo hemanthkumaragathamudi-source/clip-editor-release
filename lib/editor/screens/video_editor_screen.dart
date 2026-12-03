@@ -658,6 +658,14 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     return false;
   }
 
+  Future<void> _handleNewProject() async {
+    if (!await _confirmProceedWithUnsavedChanges()) return;
+    if (!mounted) return;
+    _playbackController.resetProjectState();
+    _createNewProject();
+    _restoreEditorFocus();
+  }
+
   Future<void> _handleLoadProject() async {
     if (!await _confirmProceedWithUnsavedChanges()) return;
     try {
@@ -795,12 +803,14 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   void _handleExportTimeline() {
     final project = _currentProject;
     if (project == null) return;
+    _timelineController.commitPropertyEdit();
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (context) => TimelineExportDialog(
         project: project,
         backendService: _backendService,
+        onExportSettingsChanged: _timelineController.updateExportSettings,
       ),
     );
   }
@@ -826,6 +836,8 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
   Map<ShortcutActivator, VoidCallback> _buildShortcutBindings() {
     final fps = (_currentProject?.exportSettings?.fps ?? 30).toDouble();
     return {
+      const SingleActivator(LogicalKeyboardKey.keyN, control: true): () =>
+          _handleNewProject(),
       const SingleActivator(LogicalKeyboardKey.keyO, control: true): () =>
           _handleLoadProject(),
       const SingleActivator(LogicalKeyboardKey.keyS, control: true): () {
@@ -946,6 +958,12 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
+                IconButton(
+                  key: const ValueKey('new_project_button'),
+                  icon: const Icon(Icons.note_add_outlined),
+                  tooltip: 'New Project (Ctrl+N)',
+                  onPressed: _handleNewProject,
+                ),
                 IconButton(
                   icon: const Icon(Icons.folder_open),
                   tooltip: 'Load Project',
@@ -1560,8 +1578,10 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
 
   Widget _buildVideoPreview() {
     final project = _currentProject;
-    // If no project or no media assets at all
-    if (project == null || project.mediaAssets.isEmpty) {
+    final bool hasAnyClip =
+        project?.tracks.any((t) => t.clips.isNotEmpty) ?? false;
+    // Show empty state only when project genuinely has no media assets or clips
+    if (project == null || (project.mediaAssets.isEmpty && !hasAnyClip)) {
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () {
@@ -1726,8 +1746,29 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                       }
                       if (clip == null) continue;
 
+                      final clipAsset = _playbackController.getAssetForClip(clip);
                       Widget rawVideoWidget;
-                      if (visibleVideoTracks.isNotEmpty && track.id == visibleVideoTracks[0].id) {
+                      if (clipAsset != null && clipAsset.type == 'image') {
+                        final bool isImageMissing =
+                            clipAsset.isMissing ||
+                            clipAsset.path.isEmpty ||
+                            !File(clipAsset.path).existsSync();
+                        if (isImageMissing) {
+                          rawVideoWidget = _buildMissingAssetPlaceholder(
+                            clipAsset.path,
+                          );
+                        } else {
+                          rawVideoWidget = Image.file(
+                            File(clipAsset.path),
+                            key: ValueKey('preview_image_${clip.id}'),
+                            fit: BoxFit.contain,
+                            gaplessPlayback: true,
+                            errorBuilder: (_, _, _) =>
+                                _buildMissingAssetPlaceholder(clipAsset.path),
+                          );
+                        }
+                      } else if (visibleVideoTracks.isNotEmpty &&
+                          track.id == visibleVideoTracks[0].id) {
                         // Foreground video track (Slot 0)
                         if (_playbackController.activeAsset?.isMissing == true) {
                           rawVideoWidget = _buildMissingAssetPlaceholder(_playbackController.activeAsset!.path);
@@ -1802,8 +1843,10 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                       videoLayers.add(transformed);
                     }
 
-                    // If no video layers are active at current playhead, render timeline gap
-                    if (videoLayers.isEmpty) {
+                    // If no video layers or text/caption overlays are active at current playhead, render timeline gap
+                    if (videoLayers.isEmpty &&
+                        textOverlays.isEmpty &&
+                        captionWidgets.isEmpty) {
                       videoLayers.add(
                         Center(
                           child: Column(

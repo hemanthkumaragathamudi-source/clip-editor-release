@@ -12,11 +12,13 @@ import '../../services/backend_service.dart';
 class TimelineExportDialog extends StatefulWidget {
   final EditorProject project;
   final BackendService backendService;
+  final ValueChanged<ExportSettings>? onExportSettingsChanged;
 
   const TimelineExportDialog({
     super.key,
     required this.project,
     required this.backendService,
+    this.onExportSettingsChanged,
   });
 
   @override
@@ -157,12 +159,15 @@ class _TimelineExportDialogState extends State<TimelineExportDialog> {
       _errorMessage = null;
     });
 
-    final exportSettings = {
-      'format': 'mp4',
-      'resolutionWidth': _computedWidth,
-      'resolutionHeight': _computedHeight,
-      'fps': _fps,
-    };
+    final confirmedSettings = ExportSettings(
+      format: 'mp4',
+      resolutionWidth: _computedWidth,
+      resolutionHeight: _computedHeight,
+      fps: _fps,
+    );
+    widget.onExportSettingsChanged?.call(confirmedSettings);
+
+    final exportSettings = confirmedSettings.toJson();
 
     try {
       final res = await widget.backendService.renderTimeline(

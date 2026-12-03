@@ -1555,6 +1555,21 @@ class TimelineController extends ChangeNotifier {
     markProjectDirty();
   }
 
+  /// Updates the project's export settings when they differ from current values.
+  void updateExportSettings(ExportSettings newSettings) {
+    final project = _project;
+    if (project == null) return;
+    final current = project.exportSettings ?? ExportSettings();
+    if (current.format == newSettings.format &&
+        current.resolutionWidth == newSettings.resolutionWidth &&
+        current.resolutionHeight == newSettings.resolutionHeight &&
+        current.fps == newSettings.fps) {
+      return;
+    }
+    project.exportSettings = newSettings;
+    markProjectDirty();
+  }
+
   void clearSelection() {
     commitPropertyEdit(notify: false);
     if (_selectedClipIds.isNotEmpty || _primarySelectedClipId != null || _anchorClipId != null) {
@@ -1863,6 +1878,93 @@ class TimelineController extends ChangeNotifier {
     }
 
     return (minStartTime: minStart, maxEndTime: maxEnd);
+  }
+
+  /// Clamps [desiredStartTime] so [clip] stays non-negative and does not
+  /// overlap adjacent clips on [track].
+  double clampClipStartTimeForTrack(
+    TimelineTrack track,
+    TimelineClip clip,
+    double desiredStartTime,
+  ) {
+    final bounds = getAdjacentClipBounds(track, clip);
+    final duration = clip.timelineDuration;
+    final double minStart = bounds.minStartTime;
+    final double maxAllowedStart = bounds.maxEndTime.isFinite
+        ? math.max(minStart, bounds.maxEndTime - duration)
+        : double.infinity;
+
+    double clamped = desiredStartTime < minStart ? minStart : desiredStartTime;
+    if (maxAllowedStart.isFinite && clamped > maxAllowedStart) {
+      clamped = maxAllowedStart;
+    }
+    return clamped;
+  }
+
+  /// Clamps [desiredDuration] to [[minDuration], [maxDuration]] while
+  /// preventing [clip] from extending past the next clip on [track].
+  double clampClipDurationForTrack(
+    TimelineTrack track,
+    TimelineClip clip,
+    double desiredDuration, {
+    double minDuration = 0.2,
+    double maxDuration = 30.0,
+  }) {
+    final bounds = getAdjacentClipBounds(track, clip);
+    final double effectiveMin = math.min(minDuration, clip.timelineDuration);
+    double effectiveMax = math.max(maxDuration, clip.timelineDuration);
+    if (bounds.maxEndTime.isFinite) {
+      final adjacentMax = math.max(
+        effectiveMin,
+        bounds.maxEndTime - clip.timelineStartTime,
+      );
+      if (adjacentMax < effectiveMax) {
+        effectiveMax = adjacentMax;
+      }
+    }
+    if (effectiveMax < effectiveMin) {
+      effectiveMax = effectiveMin;
+    }
+    return desiredDuration.clamp(effectiveMin, effectiveMax).toDouble();
+  }
+
+  /// Clamps [desiredSpeed] to [[minSpeed], [maxSpeed]] while preventing slower
+  /// playback speeds from extending [clip] past the next clip on [track].
+  double clampClipSpeedForTrack(
+    TimelineTrack track,
+    TimelineClip clip,
+    double desiredSpeed, {
+    double minSpeed = 0.25,
+    double maxSpeed = 2.0,
+  }) {
+    final bounds = getAdjacentClipBounds(track, clip);
+    final double effectiveMax = math.max(maxSpeed, clip.playbackSpeed);
+    double effectiveMin = math.min(minSpeed, clip.playbackSpeed);
+    if (bounds.maxEndTime.isFinite && clip.sourceDuration > 0) {
+      final maxTimelineDuration = bounds.maxEndTime - clip.timelineStartTime;
+      if (maxTimelineDuration > 0) {
+        final speedFloor = clip.sourceDuration / maxTimelineDuration;
+        if (speedFloor > effectiveMin) {
+          effectiveMin = speedFloor;
+        }
+      } else {
+        effectiveMin = clip.playbackSpeed;
+      }
+    }
+    if (effectiveMin > effectiveMax) {
+      effectiveMin = effectiveMax;
+    }
+    double clamped = desiredSpeed.clamp(effectiveMin, effectiveMax).toDouble();
+    if (bounds.maxEndTime.isFinite &&
+        clamped > 0 &&
+        clip.timelineStartTime + (clip.sourceDuration / clamped) >
+            bounds.maxEndTime) {
+      final bumped = clamped * (1.0 + 1e-12);
+      if (bumped <= effectiveMax) {
+        clamped = bumped;
+      }
+    }
+    return clamped;
   }
 
   /// Returns the maximum available source media duration for [clip].

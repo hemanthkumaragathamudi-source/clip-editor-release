@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../controllers/timeline_controller.dart';
@@ -455,12 +456,22 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
       _buildSectionHeader('Playback & Audio'),
       _buildSliderRow(
         'Speed',
-        clip.playbackSpeed,
+        clip.playbackSpeed.clamp(0.25, 2.0),
         0.25,
         2.0,
         track.isLocked,
         clip,
-        (val) => clip.copyWith(playbackSpeed: val),
+        (val) {
+          final latestClip = widget.controller.getSelectedClip() ?? clip;
+          final latestTrack =
+              widget.controller.getTrackForSelectedClip() ?? track;
+          final clampedSpeed = widget.controller.clampClipSpeedForTrack(
+            latestTrack,
+            latestClip,
+            val,
+          );
+          return latestClip.copyWith(playbackSpeed: clampedSpeed);
+        },
         defaultValue: 1.0,
       ),
       _buildSliderRow(
@@ -590,25 +601,41 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
         (startTime + 60.0).clamp(60.0, double.infinity),
         track.isLocked,
         clip,
-        (val) => (widget.controller.getSelectedClip() ?? clip)
-            .copyWith(timelineStartTime: val),
+        (val) {
+          final latestClip = widget.controller.getSelectedClip() ?? clip;
+          final latestTrack =
+              widget.controller.getTrackForSelectedClip() ?? track;
+          final clampedStart = widget.controller.clampClipStartTimeForTrack(
+            latestTrack,
+            latestClip,
+            val,
+          );
+          return latestClip.copyWith(timelineStartTime: clampedStart);
+        },
       ),
       _buildSliderRow(
         'Duration',
         duration,
-        0.2,
-        30.0,
+        math.min(0.2, duration),
+        math.max(30.0, duration),
         track.isLocked,
         clip,
         (val) {
           final latestClip = widget.controller.getSelectedClip() ?? clip;
+          final latestTrack =
+              widget.controller.getTrackForSelectedClip() ?? track;
+          final clampedDuration = widget.controller.clampClipDurationForTrack(
+            latestTrack,
+            latestClip,
+            val,
+          );
           final latestCaption = latestClip.captionConfig ?? captionConfig;
           return latestClip.copyWith(
-            sourceDuration: val,
+            sourceDuration: clampedDuration,
             captionConfig: CaptionSegment(
               text: latestCaption.text,
               startOffset: latestCaption.startOffset,
-              duration: val,
+              duration: clampedDuration,
             ),
           );
         },
