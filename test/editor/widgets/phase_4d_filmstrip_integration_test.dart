@@ -335,5 +335,144 @@ void main() {
       // Extraction calls should NOT have increased because clip geometry did not change
       expect(extractionCallCount, equals(callsAfterInitialLoad));
     });
+
+    testWidgets('9. Image clip on video track does not create VideoFilmstripWidget or request extraction', (tester) async {
+      final imageFile = File('${tempDir.path}/still_card.png');
+      imageFile.writeAsBytesSync(_kValid1x1PngBytes);
+
+      final imageAsset = MediaAsset(
+        id: 'image-asset-1',
+        path: imageFile.path,
+        type: 'image',
+        durationSeconds: 5.0,
+      );
+      final videoAsset = MediaAsset(
+        id: 'video-asset-1',
+        path: sampleVideoFile.path,
+        type: 'video',
+        durationSeconds: 15.0,
+      );
+
+      // First verify image-only clip on video track performs zero filmstrip extraction
+      final imageOnlyProject = EditorProject(
+        id: 'project-img-only',
+        name: 'Image Only Video Track',
+        mediaAssets: [imageAsset],
+        tracks: [
+          TimelineTrack(
+            id: 'track-v1',
+            type: 'video',
+            clips: [
+              TimelineClip(
+                id: 'image-clip-1',
+                mediaAssetId: imageAsset.id,
+                sourceStartTime: 0.0,
+                sourceDuration: 4.0,
+                timelineStartTime: 0.0,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      final controller = TimelineController();
+      controller.setProject(imageOnlyProject);
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(buildTimelineApp(controller));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(TimelineClipWidget), findsOneWidget);
+      expect(find.textContaining('still_card.png'), findsOneWidget);
+      expect(find.byType(VideoFilmstripWidget), findsNothing);
+      expect(extractionCallCount, equals(0));
+
+      // Adding a real video clip alongside the image clip renders filmstrip ONLY for the video clip
+      final mixedProject = EditorProject(
+        id: 'project-img-vid',
+        name: 'Image And Video Track',
+        mediaAssets: [imageAsset, videoAsset],
+        tracks: [
+          TimelineTrack(
+            id: 'track-v1',
+            type: 'video',
+            clips: [
+              TimelineClip(
+                id: 'image-clip-1',
+                mediaAssetId: imageAsset.id,
+                sourceStartTime: 0.0,
+                sourceDuration: 4.0,
+                timelineStartTime: 0.0,
+              ),
+              TimelineClip(
+                id: 'video-clip-1',
+                mediaAssetId: videoAsset.id,
+                sourceStartTime: 0.0,
+                sourceDuration: 5.0,
+                timelineStartTime: 5.0,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      controller.setProject(mixedProject);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(TimelineClipWidget), findsNWidgets(2));
+      expect(find.byType(VideoFilmstripWidget), findsOneWidget);
+      final filmstrip = tester.widget<VideoFilmstripWidget>(
+        find.byType(VideoFilmstripWidget),
+      );
+      expect(filmstrip.filePath, equals(sampleVideoFile.path));
+      expect(extractionCallCount, greaterThan(0));
+    });
+
+    testWidgets('10. Missing image clip retains missing-asset fallback without filmstrip', (tester) async {
+      final missingImageAsset = MediaAsset(
+        id: 'image-asset-missing',
+        path: '${tempDir.path}/missing_slide.jpg',
+        type: 'image',
+        durationSeconds: 5.0,
+        isMissing: true,
+      );
+      final project = EditorProject(
+        id: 'project-missing-img',
+        name: 'Missing Image Test',
+        mediaAssets: [missingImageAsset],
+        tracks: [
+          TimelineTrack(
+            id: 'track-v1',
+            type: 'video',
+            clips: [
+              TimelineClip(
+                id: 'image-clip-missing',
+                mediaAssetId: missingImageAsset.id,
+                sourceStartTime: 0.0,
+                sourceDuration: 5.0,
+                timelineStartTime: 0.0,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      final controller = TimelineController();
+      controller.setProject(project);
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(buildTimelineApp(controller));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(TimelineClipWidget), findsOneWidget);
+      expect(find.byType(VideoFilmstripWidget), findsNothing);
+      expect(
+        find.byKey(const ValueKey('clip_missing_badge_image-clip-missing')),
+        findsOneWidget,
+      );
+      expect(extractionCallCount, equals(0));
+    });
   });
 }

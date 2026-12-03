@@ -944,74 +944,110 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                 },
               ),
               actions: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8.0),
-                  child: ElevatedButton.icon(
-                    onPressed: _importMedia,
-                    icon: const Icon(Icons.video_call, size: 18),
-                    label: const Text('Import Media'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: EditorTheme.secondarySurface,
-                      foregroundColor: EditorTheme.textPrimary,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                IconButton(
-                  key: const ValueKey('new_project_button'),
-                  icon: const Icon(Icons.note_add_outlined),
-                  tooltip: 'New Project (Ctrl+N)',
-                  onPressed: _handleNewProject,
-                ),
-                IconButton(
-                  icon: const Icon(Icons.folder_open),
-                  tooltip: 'Load Project',
-                  onPressed: _handleLoadProject,
-                ),
-                ListenableBuilder(
-                  listenable: Listenable.merge([
-                    _timelineController,
-                    _timelineController.dirtyNotifier,
-                  ]),
-                  builder: (context, _) {
-                    return Row(
+                Flexible(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8.0),
+                          child: ElevatedButton.icon(
+                            onPressed: _importMedia,
+                            icon: const Icon(Icons.video_call, size: 18),
+                            label: const Text('Import Media'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: EditorTheme.secondarySurface,
+                              foregroundColor: EditorTheme.textPrimary,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
                         IconButton(
-                          icon: const Icon(Icons.save),
-                          tooltip: 'Save Project (Ctrl+S)',
-                          onPressed: _timelineController.canSave
-                              ? _handleSaveProject
-                              : null,
+                          key: const ValueKey('new_project_button'),
+                          icon: const Icon(Icons.note_add_outlined, size: 20),
+                          tooltip: 'New Project (Ctrl+N)',
+                          style: IconButton.styleFrom(
+                            minimumSize: const Size(34, 34),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            padding: const EdgeInsets.all(6),
+                          ),
+                          onPressed: _handleNewProject,
                         ),
                         IconButton(
-                          icon: const Icon(Icons.save_as),
-                          tooltip: 'Save Project As...',
-                          onPressed: _timelineController.canSaveAs
-                              ? _handleSaveProjectAs
-                              : null,
+                          icon: const Icon(Icons.folder_open, size: 20),
+                          tooltip: 'Load Project',
+                          style: IconButton.styleFrom(
+                            minimumSize: const Size(34, 34),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            padding: const EdgeInsets.all(6),
+                          ),
+                          onPressed: _handleLoadProject,
+                        ),
+                        ListenableBuilder(
+                          listenable: Listenable.merge([
+                            _timelineController,
+                            _timelineController.dirtyNotifier,
+                          ]),
+                          builder: (context, _) {
+                            return Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.save, size: 20),
+                                  tooltip: 'Save Project (Ctrl+S)',
+                                  style: IconButton.styleFrom(
+                                    minimumSize: const Size(34, 34),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    padding: const EdgeInsets.all(6),
+                                  ),
+                                  onPressed: _timelineController.canSave
+                                      ? _handleSaveProject
+                                      : null,
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.save_as, size: 20),
+                                  tooltip: 'Save Project As...',
+                                  style: IconButton.styleFrom(
+                                    minimumSize: const Size(34, 34),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    padding: const EdgeInsets.all(6),
+                                  ),
+                                  onPressed: _timelineController.canSaveAs
+                                      ? _handleSaveProjectAs
+                                      : null,
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                        const SizedBox(width: 4),
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8.0),
+                          child: ElevatedButton.icon(
+                            key: const ValueKey('export_video_button'),
+                            onPressed: _currentProject != null
+                                ? _handleExportTimeline
+                                : null,
+                            icon: const Icon(Icons.file_download, size: 18),
+                            label: const Text('Export Video'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: EditorTheme.accent,
+                              foregroundColor: const Color(0xFF121417),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                            ),
+                          ),
                         ),
                       ],
-                    );
-                  },
-                ),
-                const SizedBox(width: 8),
-                Padding(
-                  padding: const EdgeInsets.only(right: 12.0),
-                  child: ElevatedButton.icon(
-                    key: const ValueKey('export_video_button'),
-                    onPressed:
-                        _currentProject != null ? _handleExportTimeline : null,
-                    icon: const Icon(Icons.file_download, size: 18),
-                    label: const Text('Export Video'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: EditorTheme.accent,
-                      foregroundColor: const Color(0xFF121417),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 8,
-                      ),
                     ),
                   ),
                 ),

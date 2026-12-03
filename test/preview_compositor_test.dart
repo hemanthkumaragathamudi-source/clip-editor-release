@@ -112,8 +112,20 @@ void main() {
       await tester.pumpAndSettle();
 
       // Playhead is at 0.0: Both text overlay and caption should be rendered in preview!
-      expect(find.text('Super Cool Title'), findsOneWidget);
-      expect(find.text('This is an active caption.'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AspectRatio),
+          matching: find.text('Super Cool Title'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(AspectRatio),
+          matching: find.text('This is an active caption.'),
+        ),
+        findsOneWidget,
+      );
 
       // Seek playhead forward to 4.5s
       videoEditorState.playbackController.seek(4.5);
@@ -121,17 +133,41 @@ void main() {
 
       // At 4.5s:
       // Caption ended at 4.0s -> should NOT be visible
-      expect(find.text('This is an active caption.'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(AspectRatio),
+          matching: find.text('This is an active caption.'),
+        ),
+        findsNothing,
+      );
       // Text overlay active until 5.0s -> should still be visible
-      expect(find.text('Super Cool Title'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AspectRatio),
+          matching: find.text('Super Cool Title'),
+        ),
+        findsOneWidget,
+      );
 
       // Seek to 6.0s:
       videoEditorState.playbackController.seek(6.0);
       await tester.pumpAndSettle();
 
       // Neither should be visible
-      expect(find.text('Super Cool Title'), findsNothing);
-      expect(find.text('This is an active caption.'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(AspectRatio),
+          matching: find.text('Super Cool Title'),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(AspectRatio),
+          matching: find.text('This is an active caption.'),
+        ),
+        findsNothing,
+      );
     });
 
     testWidgets('Hidden text and caption tracks are not rendered in preview', (tester) async {
@@ -207,8 +243,20 @@ void main() {
       await tester.pumpAndSettle();
 
       // Because both tracks are hidden, they should not appear in the composited preview
-      expect(find.text('Hidden Text Overlay'), findsNothing);
-      expect(find.text('Hidden Subtitle'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(AspectRatio),
+          matching: find.text('Hidden Text Overlay'),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(AspectRatio),
+          matching: find.text('Hidden Subtitle'),
+        ),
+        findsNothing,
+      );
     });
 
     testWidgets('Add Text action creates new text clip on text track', (tester) async {
@@ -257,8 +305,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Open Captions popup menu
-      await tester.tap(find.text('Captions'));
+      // Open Captions popup menu in the timeline toolbar
+      await tester.tap(find.byTooltip('Captions & Subtitles'));
       await tester.pumpAndSettle();
 
       // Tap 'Import from AI Clip Studio'

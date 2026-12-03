@@ -117,6 +117,9 @@ void main() {
   });
 
   testWidgets('Clip right trim works', (WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
     final controller = TimelineController();
     final project = EditorProject(
       id: 'p1',

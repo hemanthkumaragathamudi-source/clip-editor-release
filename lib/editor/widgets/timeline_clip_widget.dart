@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import '../models/project_models.dart';
+import '../services/media_probe_service.dart';
 import '../services/video_thumbnail_service.dart';
 import '../theme/editor_theme.dart';
 import 'audio_waveform_painter.dart';
@@ -219,6 +220,19 @@ class _TimelineClipWidgetState extends State<TimelineClipWidget> {
                         ? '${widget.clip.timelineDuration.toStringAsFixed(2)}s · ${widget.clip.playbackSpeed.toStringAsFixed(2)}x'
                         : '${widget.clip.timelineDuration.toStringAsFixed(2)}s';
 
+                final String? assetPath = widget.mediaAssetPath;
+                final String? mediaType = (assetPath != null &&
+                        assetPath.trim().isNotEmpty)
+                    ? MediaProbeService.detectMediaType(assetPath)
+                    : null;
+                final bool showVideoFilmstrip =
+                    widget.trackType == 'video' &&
+                    assetPath != null &&
+                    assetPath.trim().isNotEmpty &&
+                    mediaType != 'image' &&
+                    mediaType != 'audio' &&
+                    !widget.isAssetMissing;
+
                 return Opacity(
                   opacity: widget.visualOpacity.clamp(0.1, 1.0),
                   child: Container(
@@ -249,12 +263,10 @@ class _TimelineClipWidgetState extends State<TimelineClipWidget> {
                       child: Stack(
                         children: [
                           // Video Filmstrip: Video clips with available source file
-                          if (widget.trackType == 'video' &&
-                              widget.mediaAssetPath != null &&
-                              !widget.isAssetMissing)
+                          if (showVideoFilmstrip)
                             Positioned.fill(
                               child: VideoFilmstripWidget(
-                                filePath: widget.mediaAssetPath!,
+                                filePath: assetPath,
                                 mediaAssetId:
                                     widget.mediaAssetId ?? widget.clip.mediaAssetId,
                                 sourceStartTime: widget.clip.sourceStartTime,
