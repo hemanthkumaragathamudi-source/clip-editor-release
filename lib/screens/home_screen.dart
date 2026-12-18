@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'clip_editor_screen.dart';
 import '../editor/screens/video_editor_screen.dart';
@@ -8,11 +10,14 @@ import '../services/native_media_player_service.dart';
 class HomeScreen extends StatefulWidget {
   final MediaPlayerService? mediaPlayerService;
   final BackendService? backendService;
+  @visibleForTesting
+  final bool? ownsBackendForTesting;
 
   const HomeScreen({
     super.key,
     this.mediaPlayerService,
     this.backendService,
+    this.ownsBackendForTesting,
   });
 
   @override
@@ -24,7 +29,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   late final MediaPlayerService _editorMediaPlayer;
   late final BackendService _backendService;
+  AppLifecycleListener? _lifecycleListener;
   bool _ownsBackendService = false;
+  bool _videoEditorMounted = false;
 
   @visibleForTesting
   BackendService get backendService => _backendService;
@@ -38,13 +45,24 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (widget.backendService != null) {
       _backendService = widget.backendService!;
-      _ownsBackendService = false;
+      _ownsBackendService = widget.ownsBackendForTesting ?? false;
     } else {
       _backendService = BackendService();
-      _ownsBackendService = true;
+      _ownsBackendService = widget.ownsBackendForTesting ?? true;
     }
 
+    _lifecycleListener = AppLifecycleListener(
+      onExitRequested: _handleExitRequested,
+    );
+
     _initBackend();
+  }
+
+  Future<ui.AppExitResponse> _handleExitRequested() async {
+    if (_ownsBackendService) {
+      await _backendService.stopBackend();
+    }
+    return ui.AppExitResponse.exit;
   }
 
   Future<void> _initBackend() async {
@@ -56,7 +74,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
-    if (widget.mediaPlayerService == null) {
+    _lifecycleListener?.dispose();
+    _lifecycleListener = null;
+    if (widget.mediaPlayerService == null && !_videoEditorMounted) {
       _editorMediaPlayer.dispose();
     }
     if (_ownsBackendService) {
@@ -67,6 +87,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    _videoEditorMounted = true;
     return Scaffold(
       body: Row(
         children: [
@@ -109,6 +130,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     mediaPlayerService: _editorMediaPlayer,
                     backendService: _backendService,
                     isActive: _selectedIndex == 1,
+                    disposeMediaPlayer: widget.mediaPlayerService == null,
                   ),
                 ),
               ],

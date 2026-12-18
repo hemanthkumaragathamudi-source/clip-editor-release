@@ -4,6 +4,8 @@ import 'package:clip_editor/editor/controllers/timeline_controller.dart';
 import 'package:clip_editor/editor/controllers/timeline_playback_controller.dart';
 import 'package:clip_editor/editor/models/project_models.dart';
 import 'package:clip_editor/services/media_player_service.dart';
+import 'package:clip_editor/services/native_resource_registry.dart';
+import 'package:clip_editor/services/player_pool_manager.dart';
 
 class TestMediaPlayerService implements MediaPlayerService {
   final List<String> openedPaths = [];
@@ -415,6 +417,782 @@ void main() {
       expect(testPlayer.seekPositions.isNotEmpty, isTrue);
       expect(testPlayer.seekPositions.last, const Duration(milliseconds: 2000));
       playbackController.pause();
+    });
+
+    test('13. Playable duration excludes hidden video, audio, text, and caption tracks while preserving editing extent', () {
+      final project = EditorProject(
+        id: 'p-hidden-dur',
+        name: 'Hidden Duration Test',
+        mediaAssets: [
+          MediaAsset(id: 'v1', path: 'v_vis.mp4', type: 'video', durationSeconds: 10.0),
+          MediaAsset(id: 'v2', path: 'v_hid.mp4', type: 'video', durationSeconds: 30.0),
+          MediaAsset(id: 'a2', path: 'a_hid.mp3', type: 'audio', durationSeconds: 30.0),
+        ],
+        tracks: [
+          TimelineTrack(
+            id: 't-vis-vid',
+            type: 'video',
+            clips: [
+              TimelineClip(
+                id: 'c-vis',
+                mediaAssetId: 'v1',
+                timelineStartTime: 0.0,
+                sourceDuration: 4.0,
+              ),
+            ],
+          ),
+          TimelineTrack(
+            id: 't-hid-vid',
+            type: 'video',
+            isHidden: true,
+            clips: [
+              TimelineClip(
+                id: 'c-hid-vid',
+                mediaAssetId: 'v2',
+                timelineStartTime: 5.0,
+                sourceDuration: 10.0, // ends at 15.0s
+              ),
+            ],
+          ),
+          TimelineTrack(
+            id: 't-hid-aud',
+            type: 'audio',
+            isHidden: true,
+            clips: [
+              TimelineClip(
+                id: 'c-hid-aud',
+                mediaAssetId: 'a2',
+                timelineStartTime: 8.0,
+                sourceDuration: 12.0, // ends at 20.0s
+              ),
+            ],
+          ),
+          TimelineTrack(
+            id: 't-hid-txt',
+            type: 'text',
+            isHidden: true,
+            clips: [
+              TimelineClip(
+                id: 'c-hid-txt',
+                mediaAssetId: '',
+                timelineStartTime: 10.0,
+                sourceDuration: 8.0, // ends at 18.0s
+                textConfig: TextOverlay(text: 'Hidden Title'),
+              ),
+            ],
+          ),
+          TimelineTrack(
+            id: 't-hid-cap',
+            type: 'caption',
+            isHidden: true,
+            clips: [
+              TimelineClip(
+                id: 'c-hid-cap',
+                mediaAssetId: '',
+                timelineStartTime: 12.0,
+                sourceDuration: 10.0, // ends at 22.0s
+                captionConfig: CaptionSegment(
+                  text: 'Hidden Caption',
+                  startOffset: 0.0,
+                  duration: 10.0,
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+
+      timelineController.setProject(project);
+
+      // Playable duration matches only visible track (4.0s)
+      expect(timelineController.playableTimelineDuration, 4.0);
+      expect(playbackController.getTotalTimelineDuration(), 4.0);
+
+      // Editing extent preserves hidden tracks (22.0s) for scrolling/fitting/inspection
+      expect(timelineController.totalTimelineDuration, 22.0);
+      expect(timelineController.canFitTimelineForViewport(800.0), isTrue);
+      timelineController.fitTimeline(800.0);
+      expect(timelineController.zoomLevel, lessThan(0.5));
+
+      // Seeking and frame stepping clamp at playable boundary (4.0s), not 22.0s
+      playbackController.seek(10.0);
+      expect(playbackController.playbackPosition, 4.0);
+      expect(timelineController.playheadPosition, 4.0);
+      expect(timelineController.canStepForward, isFalse);
+
+      timelineController.stepFrame(10, fps: 30.0);
+      expect(timelineController.playheadPosition, 4.0);
+
+      timelineController.stepFrame(-3, fps: 30.0);
+      expect(timelineController.playheadPosition, closeTo(3.9, 1e-6));
+      expect(timelineController.canStepForward, isTrue);
+    });
+
+    test('14. Toggling track visibility dynamically updates playable duration and stops all-hidden playback', () {
+      final localTimeline = TimelineController();
+      final localPrimary = TestMediaPlayerService();
+      final localPool = PlayerPoolManager(
+        playerFactory: () => TestMediaPlayerService(),
+      );
+      final localPlayback = TimelinePlaybackController(
+        timelineController: localTimeline,
+        mediaPlayerService: localPrimary,
+        poolManager: localPool,
+      );
+
+      final project = EditorProject(
+        id: 'p-toggle-hidden-dur',
+        name: 'Toggle Hidden Duration Test',
+        mediaAssets: [
+          MediaAsset(id: 'v1', path: 'v1.mp4', type: 'video', durationSeconds: 10.0),
+          MediaAsset(id: 'v2', path: 'v2.mp4', type: 'video', durationSeconds: 20.0),
+        ],
+        tracks: [
+          TimelineTrack(
+            id: 't1',
+            type: 'video',
+            clips: [
+              TimelineClip(
+                id: 'c1',
+                mediaAssetId: 'v1',
+                timelineStartTime: 0.0,
+                sourceDuration: 3.0,
+              ),
+            ],
+          ),
+          TimelineTrack(
+            id: 't2',
+            type: 'video',
+            clips: [
+              TimelineClip(
+                id: 'c2',
+                mediaAssetId: 'v2',
+                timelineStartTime: 0.0,
+                sourceDuration: 12.0,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      localTimeline.setProject(project);
+      expect(localPlayback.getTotalTimelineDuration(), 12.0);
+
+      localPlayback.seek(8.0);
+      expect(localPlayback.playbackPosition, 8.0);
+
+      // Hide longer track t2 -> playable duration drops to 3.0s and playback position clamps
+      final t2 = project.tracks[1];
+      localTimeline.toggleTrackVisibility(t2);
+      expect(localPlayback.getTotalTimelineDuration(), 3.0);
+      expect(localPlayback.playbackPosition, 3.0);
+
+      // Unhide t2 -> playable duration restores to 12.0s
+      localTimeline.toggleTrackVisibility(t2);
+      expect(localPlayback.getTotalTimelineDuration(), 12.0);
+
+      // Hide all tracks -> playable duration becomes 0.0, playback cannot start, seek clamps to 0.0
+      localTimeline.toggleTrackVisibility(project.tracks[0]);
+      localTimeline.toggleTrackVisibility(t2);
+      expect(localPlayback.getTotalTimelineDuration(), 0.0);
+      expect(localPlayback.playbackPosition, 0.0);
+      expect(localTimeline.canStepForward, isFalse);
+
+      localPlayback.play();
+      expect(localPlayback.isPlaying, isFalse);
+
+      localPlayback.seek(5.0);
+      expect(localPlayback.playbackPosition, 0.0);
+
+      localPlayback.dispose();
+      localTimeline.dispose();
+    });
+
+    test('15. Finding 1: Edit playhead, playback position, and preview stay synchronized on hide/unhide and paused track toggles', () {
+      final localTimeline = TimelineController();
+      final localPrimary = TestMediaPlayerService();
+      final localPool = PlayerPoolManager(
+        playerFactory: () => TestMediaPlayerService(),
+      );
+      final localPlayback = TimelinePlaybackController(
+        timelineController: localTimeline,
+        mediaPlayerService: localPrimary,
+        poolManager: localPool,
+      );
+
+      final project = EditorProject(
+        id: 'p-phase3b5-f1',
+        name: 'Phase 3B-5 Finding 1',
+        mediaAssets: [
+          MediaAsset(id: 'v1', path: 'v1.mp4', type: 'video', durationSeconds: 10.0),
+          MediaAsset(id: 'v2', path: 'v2.mp4', type: 'video', durationSeconds: 20.0),
+        ],
+        tracks: [
+          TimelineTrack(
+            id: 't1',
+            type: 'video',
+            clips: [
+              TimelineClip(
+                id: 'c1',
+                mediaAssetId: 'v1',
+                timelineStartTime: 0.0,
+                sourceDuration: 3.0,
+              ),
+            ],
+          ),
+          TimelineTrack(
+            id: 't2',
+            type: 'video',
+            clips: [
+              TimelineClip(
+                id: 'c2',
+                mediaAssetId: 'v2',
+                timelineStartTime: 1.0,
+                sourceDuration: 11.0,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      localTimeline.setProject(project);
+      final t1 = project.tracks[0];
+      final t2 = project.tracks[1];
+
+      // 1) Stopped at 8.0s -> hide longer track t2 (3.0s playable) -> both clamp & match
+      localPlayback.seek(8.0);
+      expect(localTimeline.playheadPosition, 8.0);
+      expect(localPlayback.playbackPosition, 8.0);
+
+      localTimeline.toggleTrackVisibility(t2);
+      expect(localPlayback.getTotalTimelineDuration(), 3.0);
+      expect(localTimeline.totalTimelineDuration, 12.0);
+      expect(localTimeline.playheadPosition, 3.0);
+      expect(localTimeline.playheadNotifier.value, 3.0);
+      expect(localPlayback.playbackPosition, 3.0);
+
+      // Step backward steps 1 frame from 3.0s (not jumping from stranded 8.0s)
+      localTimeline.stepFrame(-1, fps: 30.0);
+      expect(localTimeline.playheadPosition, closeTo(3.0 - (1.0 / 30.0), 1e-6));
+
+      // Seek to 3.0 again then unhide t2 -> positions remain synchronized
+      localPlayback.seek(3.0);
+      localTimeline.toggleTrackVisibility(t2);
+      expect(localPlayback.getTotalTimelineDuration(), 12.0);
+      expect(localTimeline.playheadPosition, 3.0);
+      expect(localPlayback.playbackPosition, 3.0);
+
+      // Manual ruler scrub across hidden clip extent preserves editing extent and syncs upward on unhide
+      localTimeline.toggleTrackVisibility(t2);
+      localTimeline.setPlayheadPosition(8.0);
+      expect(localTimeline.playheadPosition, 8.0);
+      expect(localPlayback.playbackPosition, 3.0);
+      localTimeline.toggleTrackVisibility(t2);
+      expect(localTimeline.playheadPosition, 8.0);
+      expect(localPlayback.playbackPosition, 8.0);
+
+      // 2) Paused during playback at 2.0s while edit playhead is at 0.0s -> hide/unhide t1 keeps paused preview at 2.0s
+      localPlayback.seek(0.0);
+      localPlayback.play();
+      localPlayback.playbackPositionNotifier.value = 2.0;
+      localPlayback.pause();
+      localPrimary.seekPositions.clear();
+
+      localTimeline.toggleTrackVisibility(t1);
+      expect(localPlayback.playbackPosition, 2.0);
+      expect(localPlayback.activeClip?.id, 'c2');
+      expect(localPrimary.seekPositions.last.inMilliseconds, closeTo(1000, 10));
+
+      localPrimary.seekPositions.clear();
+      localTimeline.toggleTrackVisibility(t1);
+      expect(localPlayback.playbackPosition, 2.0);
+      expect(localPlayback.activeClip?.id, 'c1');
+      expect(localPrimary.seekPositions.last.inMilliseconds, closeTo(2000, 10));
+
+      localPlayback.dispose();
+      localTimeline.dispose();
+    });
+
+    test('16. Finding 2: stop() clamps playback position to playable duration without modifying edit playhead', () {
+      final localTimeline = TimelineController();
+      final localPrimary = TestMediaPlayerService();
+      final localPool = PlayerPoolManager(
+        playerFactory: () => TestMediaPlayerService(),
+      );
+      final localPlayback = TimelinePlaybackController(
+        timelineController: localTimeline,
+        mediaPlayerService: localPrimary,
+        poolManager: localPool,
+      );
+
+      final project = EditorProject(
+        id: 'p-phase3b5-f2',
+        name: 'Phase 3B-5 Finding 2',
+        mediaAssets: [
+          MediaAsset(id: 'v1', path: 'v1.mp4', type: 'video', durationSeconds: 10.0),
+          MediaAsset(id: 'v2', path: 'v2.mp4', type: 'video', durationSeconds: 20.0),
+        ],
+        tracks: [
+          TimelineTrack(
+            id: 't1',
+            type: 'video',
+            clips: [
+              TimelineClip(
+                id: 'c1',
+                mediaAssetId: 'v1',
+                timelineStartTime: 0.0,
+                sourceDuration: 3.0,
+              ),
+            ],
+          ),
+          TimelineTrack(
+            id: 't2',
+            type: 'video',
+            isHidden: true,
+            clips: [
+              TimelineClip(
+                id: 'c2',
+                mediaAssetId: 'v2',
+                timelineStartTime: 0.0,
+                sourceDuration: 12.0,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      localTimeline.setProject(project);
+
+      // Edit playhead scrubbed into hidden track extent (8.0s > 3.0s playable)
+      localTimeline.setPlayheadPosition(8.0);
+      localPlayback.stop();
+      expect(localPlayback.playbackPosition, 3.0);
+      expect(localTimeline.playheadPosition, 8.0);
+
+      // All tracks hidden -> stop() clamps playback position to 0.0 without changing edit playhead
+      localTimeline.setPlayheadPosition(8.0);
+      localTimeline.toggleTrackVisibility(project.tracks[0]);
+      localTimeline.setPlayheadPosition(8.0);
+      localPlayback.stop();
+      expect(localPlayback.playbackPosition, 0.0);
+      expect(localTimeline.playheadPosition, 8.0);
+
+      localPlayback.dispose();
+      localTimeline.dispose();
+    });
+
+    test('17. Finding 3: previewScrub() and scrub seek keep playback position at 0.0 when all tracks are hidden', () {
+      final localTimeline = TimelineController();
+      final localPrimary = TestMediaPlayerService();
+      final localPool = PlayerPoolManager(
+        playerFactory: () => TestMediaPlayerService(),
+      );
+      final localPlayback = TimelinePlaybackController(
+        timelineController: localTimeline,
+        mediaPlayerService: localPrimary,
+        poolManager: localPool,
+      );
+
+      final project = EditorProject(
+        id: 'p-phase3b5-f3',
+        name: 'Phase 3B-5 Finding 3',
+        mediaAssets: [
+          MediaAsset(id: 'v1', path: 'v1.mp4', type: 'video', durationSeconds: 10.0),
+        ],
+        tracks: [
+          TimelineTrack(
+            id: 't1',
+            type: 'video',
+            isHidden: true,
+            clips: [
+              TimelineClip(
+                id: 'c1',
+                mediaAssetId: 'v1',
+                timelineStartTime: 0.0,
+                sourceDuration: 6.0,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      localTimeline.setProject(project);
+      expect(localPlayback.getTotalTimelineDuration(), 0.0);
+
+      // Immediate _executeScrubSeek path via previewScrub
+      localPlayback.previewScrub(5.0);
+      expect(localPlayback.playbackPosition, 0.0);
+
+      // Debounced + flushed _executeScrubSeek path within throttle window
+      localPlayback.previewScrub(4.5);
+      localPlayback.endPreviewScrub();
+      expect(localPlayback.playbackPosition, 0.0);
+
+      // Playhead scrub path when all tracks hidden
+      localTimeline.setPlayheadPosition(4.0);
+      localPlayback.flushPendingScrubSeek();
+      expect(localPlayback.playbackPosition, 0.0);
+
+      localPlayback.dispose();
+      localTimeline.dispose();
+    });
+
+    test('18. Finding 4: Hiding all tracks preserves synchronous unhide resume and stops on next tick if still hidden', () async {
+      final localTimeline = TimelineController();
+      final localPrimary = TestMediaPlayerService();
+      final localPool = PlayerPoolManager(
+        playerFactory: () => TestMediaPlayerService(),
+      );
+      final localPlayback = TimelinePlaybackController(
+        timelineController: localTimeline,
+        mediaPlayerService: localPrimary,
+        poolManager: localPool,
+      );
+
+      final project = EditorProject(
+        id: 'p-phase3b5-f4',
+        name: 'Phase 3B-5 Finding 4',
+        mediaAssets: [
+          MediaAsset(id: 'v1', path: 'v1.mp4', type: 'video', durationSeconds: 10.0),
+        ],
+        tracks: [
+          TimelineTrack(
+            id: 't1',
+            type: 'video',
+            clips: [
+              TimelineClip(
+                id: 'c1',
+                mediaAssetId: 'v1',
+                timelineStartTime: 0.0,
+                sourceDuration: 8.0,
+              ),
+            ],
+          ),
+        ],
+      );
+
+      localTimeline.setProject(project);
+      final t1 = project.tracks[0];
+
+      // 1) Synchronous hide-all then immediate unhide preserves position & active playback
+      localPlayback.seek(3.0);
+      localPlayback.play();
+      expect(localPlayback.isPlaying, isTrue);
+
+      localTimeline.toggleTrackVisibility(t1);
+      expect(localPlayback.isPlaying, isTrue);
+      expect(localPlayback.playbackPosition, closeTo(3.0, 0.05));
+      expect(localPrimary.isPlaying, isFalse);
+
+      localPrimary.seekPositions.clear();
+      localTimeline.toggleTrackVisibility(t1);
+      expect(localPlayback.isPlaying, isTrue);
+      expect(localPrimary.isPlaying, isTrue);
+      expect(localPrimary.seekPositions.isNotEmpty, isTrue);
+      expect(localPrimary.seekPositions.last.inMilliseconds, greaterThanOrEqualTo(2900));
+
+      // 2) If all tracks remain hidden until the next playback tick, playback stops at 0.0
+      localTimeline.toggleTrackVisibility(t1);
+      expect(localPlayback.isPlaying, isTrue);
+
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(localPlayback.isPlaying, isFalse);
+      expect(localPlayback.playbackPosition, 0.0);
+
+      localPlayback.dispose();
+      localTimeline.dispose();
+    });
+
+    test('19. Phase 3B-6A: Image-only, empty, and missing-only secondary video tracks do not acquire decoder leases', () {
+      NativeResourceRegistry.instance.resetForTesting();
+      addTearDown(NativeResourceRegistry.instance.resetForTesting);
+
+      int secondaryPlayerCreations = 0;
+      final localTimeline = TimelineController();
+      final localPrimary = TestMediaPlayerService();
+      final localPool = PlayerPoolManager(
+        playerFactory: () {
+          secondaryPlayerCreations++;
+          return TestMediaPlayerService();
+        },
+      );
+
+      final project = EditorProject(
+        id: 'p-3b6a-skip',
+        name: 'Secondary Lease Eligibility',
+        mediaAssets: [
+          MediaAsset(id: 'v-fg', path: 'fg.mp4', type: 'video', durationSeconds: 10.0),
+          MediaAsset(id: 'img-1', path: 'overlay.png', type: 'image', durationSeconds: 5.0),
+          MediaAsset(id: 'v-miss', path: 'missing.mp4', type: 'video', durationSeconds: 5.0, isMissing: true),
+          MediaAsset(id: 'v-empty-path', path: '   ', type: 'video', durationSeconds: 5.0),
+          MediaAsset(id: 'v-bg', path: 'bg.mp4', type: 'video', durationSeconds: 10.0),
+        ],
+        tracks: [
+          TimelineTrack(
+            id: 't-fg',
+            type: 'video',
+            clips: [
+              TimelineClip(id: 'c-fg', mediaAssetId: 'v-fg', timelineStartTime: 0.0, sourceDuration: 10.0),
+            ],
+          ),
+          TimelineTrack(
+            id: 't-img',
+            type: 'video',
+            clips: [
+              TimelineClip(id: 'c-img', mediaAssetId: 'img-1', timelineStartTime: 0.0, sourceDuration: 5.0),
+            ],
+          ),
+          TimelineTrack(id: 't-empty', type: 'video', clips: []),
+          TimelineTrack(
+            id: 't-missing',
+            type: 'video',
+            clips: [
+              TimelineClip(id: 'c-miss', mediaAssetId: 'v-miss', timelineStartTime: 0.0, sourceDuration: 5.0),
+              TimelineClip(id: 'c-no-asset', mediaAssetId: 'does-not-exist', timelineStartTime: 5.0, sourceDuration: 2.0),
+              TimelineClip(id: 'c-blank-path', mediaAssetId: 'v-empty-path', timelineStartTime: 7.0, sourceDuration: 2.0),
+            ],
+          ),
+          TimelineTrack(
+            id: 't-real-bg',
+            type: 'video',
+            clips: [
+              TimelineClip(id: 'c-bg', mediaAssetId: 'v-bg', timelineStartTime: 0.0, sourceDuration: 10.0),
+            ],
+          ),
+        ],
+      );
+
+      localTimeline.setProject(project);
+      final localPlayback = TimelinePlaybackController(
+        timelineController: localTimeline,
+        mediaPlayerService: localPrimary,
+        poolManager: localPool,
+      );
+
+      // Foreground slot-0 + only 1 real secondary video track (t-real-bg) -> 2 reservations total
+      expect(localPlayback.activeVideoLeases.keys, equals(['t-real-bg']));
+      expect(localPlayback.overflowUnleasedTracks, isEmpty);
+      expect(secondaryPlayerCreations, equals(1));
+      expect(NativeResourceRegistry.instance.totalReservations, equals(2));
+
+      localPlayback.dispose();
+      localTimeline.dispose();
+    });
+
+    test('20. Phase 3B-6A: Secondary track releases lease when last usable video clip is removed, becomes unusable, or track is hidden', () async {
+      NativeResourceRegistry.instance.resetForTesting();
+      addTearDown(NativeResourceRegistry.instance.resetForTesting);
+
+      final localTimeline = TimelineController();
+      final localPrimary = TestMediaPlayerService();
+      final localPool = PlayerPoolManager(
+        playerFactory: () => TestMediaPlayerService(),
+      );
+
+      final fgAsset = MediaAsset(id: 'v-fg', path: 'fg.mp4', type: 'video', durationSeconds: 10.0);
+      final bgAsset = MediaAsset(id: 'v-bg', path: 'bg.mp4', type: 'video', durationSeconds: 10.0);
+      final imgAsset = MediaAsset(id: 'img', path: 'pic.png', type: 'image', durationSeconds: 5.0);
+
+      final bgVideoClip = TimelineClip(id: 'c-bg', mediaAssetId: 'v-bg', timelineStartTime: 0.0, sourceDuration: 5.0);
+      final bgImageClip = TimelineClip(id: 'c-img', mediaAssetId: 'img', timelineStartTime: 5.0, sourceDuration: 3.0);
+
+      final tBg = TimelineTrack(id: 't-bg', type: 'video', clips: [bgVideoClip, bgImageClip]);
+      final project = EditorProject(
+        id: 'p-3b6a-release',
+        name: 'Lease Release on Unusable',
+        mediaAssets: [fgAsset, bgAsset, imgAsset],
+        tracks: [
+          TimelineTrack(
+            id: 't-fg',
+            type: 'video',
+            clips: [
+              TimelineClip(id: 'c-fg', mediaAssetId: 'v-fg', timelineStartTime: 0.0, sourceDuration: 10.0),
+            ],
+          ),
+          tBg,
+        ],
+      );
+
+      localTimeline.setProject(project);
+      final localPlayback = TimelinePlaybackController(
+        timelineController: localTimeline,
+        mediaPlayerService: localPrimary,
+        poolManager: localPool,
+      );
+
+      expect(localPlayback.activeVideoLeases.containsKey('t-bg'), isTrue);
+
+      // Removing the only real video clip (leaving only image clip) releases secondary lease
+      localTimeline.selectClip('c-bg');
+      localTimeline.deleteSelectedClip();
+      expect(localPlayback.activeVideoLeases.containsKey('t-bg'), isFalse);
+
+      // Wait for async queue release to return slot-1 to idle, then undo clip deletion
+      await Future<void>.delayed(Duration.zero);
+      localTimeline.undo();
+      expect(localPlayback.activeVideoLeases.containsKey('t-bg'), isTrue);
+
+      // Marking the video asset missing and notifying controller releases lease
+      bgAsset.isMissing = true;
+      localTimeline.markProjectDirty();
+      expect(localPlayback.activeVideoLeases.containsKey('t-bg'), isFalse);
+
+      // Restore asset and verify hidden track still releases lease cleanly
+      await Future<void>.delayed(Duration.zero);
+      bgAsset.isMissing = false;
+      localTimeline.markProjectDirty();
+      expect(localPlayback.activeVideoLeases.containsKey('t-bg'), isTrue);
+
+      localTimeline.toggleTrackVisibility(tBg);
+      expect(localPlayback.activeVideoLeases.containsKey('t-bg'), isFalse);
+
+      localPlayback.dispose();
+      localTimeline.dispose();
+    });
+
+    test('21. Phase 3B-6A: Image-only secondary tracks do not starve real secondary tracks under 4-decoder cap', () {
+      NativeResourceRegistry.instance.resetForTesting();
+      addTearDown(NativeResourceRegistry.instance.resetForTesting);
+
+      int secondaryCreations = 0;
+      final localTimeline = TimelineController();
+      final localPrimary = TestMediaPlayerService();
+      final localPool = PlayerPoolManager(
+        playerFactory: () {
+          secondaryCreations++;
+          return TestMediaPlayerService();
+        },
+      );
+
+      final project = EditorProject(
+        id: 'p-3b6a-cap',
+        name: 'Pool Capacity Preservation',
+        mediaAssets: [
+          MediaAsset(id: 'v0', path: 'v0.mp4', type: 'video', durationSeconds: 10.0),
+          MediaAsset(id: 'img1', path: 'i1.png', type: 'image', durationSeconds: 10.0),
+          MediaAsset(id: 'img2', path: 'i2.png', type: 'image', durationSeconds: 10.0),
+          MediaAsset(id: 'v1', path: 'v1.mp4', type: 'video', durationSeconds: 10.0),
+          MediaAsset(id: 'v2', path: 'v2.mp4', type: 'video', durationSeconds: 10.0),
+          MediaAsset(id: 'v3', path: 'v3.mp4', type: 'video', durationSeconds: 10.0),
+          MediaAsset(id: 'v4', path: 'v4.mp4', type: 'video', durationSeconds: 10.0),
+        ],
+        tracks: [
+          TimelineTrack(id: 't-fg', type: 'video', clips: [TimelineClip(id: 'c0', mediaAssetId: 'v0', timelineStartTime: 0.0, sourceDuration: 10.0)]),
+          TimelineTrack(id: 't-img-1', type: 'video', clips: [TimelineClip(id: 'ci1', mediaAssetId: 'img1', timelineStartTime: 0.0, sourceDuration: 10.0)]),
+          TimelineTrack(id: 't-img-2', type: 'video', clips: [TimelineClip(id: 'ci2', mediaAssetId: 'img2', timelineStartTime: 0.0, sourceDuration: 10.0)]),
+          TimelineTrack(id: 't-v1', type: 'video', clips: [TimelineClip(id: 'cv1', mediaAssetId: 'v1', timelineStartTime: 0.0, sourceDuration: 10.0)]),
+          TimelineTrack(id: 't-v2', type: 'video', clips: [TimelineClip(id: 'cv2', mediaAssetId: 'v2', timelineStartTime: 0.0, sourceDuration: 10.0)]),
+          TimelineTrack(id: 't-v3', type: 'video', clips: [TimelineClip(id: 'cv3', mediaAssetId: 'v3', timelineStartTime: 0.0, sourceDuration: 10.0)]),
+          TimelineTrack(id: 't-v4', type: 'video', clips: [TimelineClip(id: 'cv4', mediaAssetId: 'v4', timelineStartTime: 0.0, sourceDuration: 10.0)]),
+        ],
+      );
+
+      localTimeline.setProject(project);
+      final localPlayback = TimelinePlaybackController(
+        timelineController: localTimeline,
+        mediaPlayerService: localPrimary,
+        poolManager: localPool,
+      );
+
+      // 3 secondary decoder slots (slot-1..3) go to real video tracks t-v1..t-v3; 4th real track t-v4 overflows
+      expect(secondaryCreations, equals(3));
+      expect(NativeResourceRegistry.instance.totalReservations, equals(4));
+      expect(localPlayback.activeVideoLeases.keys, equals(['t-v1', 't-v2', 't-v3']));
+      expect(localPlayback.overflowUnleasedTracks, equals({'t-v4'}));
+
+      localPlayback.dispose();
+      localTimeline.dispose();
+    });
+
+    test('22. Phase 3B-6B: Disposing active controller stops timers, disposes audio players once, avoids post-dispose notifications, and is idempotent', () async {
+      NativeResourceRegistry.instance.resetForTesting();
+      addTearDown(NativeResourceRegistry.instance.resetForTesting);
+
+      final localTimeline = TimelineController();
+      final localPrimary = TestMediaPlayerService();
+      final audioPlayers = <TestMediaPlayerService>[];
+      final localPool = PlayerPoolManager(
+        playerFactory: () => TestMediaPlayerService(),
+      );
+
+      final project = EditorProject(
+        id: 'p-3b6-dispose',
+        name: 'Disposal Lifecycle Test',
+        mediaAssets: [
+          MediaAsset(id: 'v1', path: 'v1.mp4', type: 'video', durationSeconds: 10.0),
+          MediaAsset(id: 'a1', path: 'a1.mp3', type: 'audio', durationSeconds: 10.0),
+        ],
+        tracks: [
+          TimelineTrack(
+            id: 't-v1',
+            type: 'video',
+            clips: [
+              TimelineClip(id: 'cv1', mediaAssetId: 'v1', timelineStartTime: 0.0, sourceDuration: 10.0),
+            ],
+          ),
+          TimelineTrack(
+            id: 't-a1',
+            type: 'audio',
+            clips: [
+              TimelineClip(id: 'ca1', mediaAssetId: 'a1', timelineStartTime: 0.0, sourceDuration: 10.0),
+            ],
+          ),
+        ],
+      );
+
+      localTimeline.setProject(project);
+      final localPlayback = TimelinePlaybackController(
+        timelineController: localTimeline,
+        mediaPlayerService: localPrimary,
+        poolManager: localPool,
+        audioPlayerFactory: () {
+          final p = TestMediaPlayerService();
+          audioPlayers.add(p);
+          return p;
+        },
+      );
+
+      int controllerNotificationsAfterPlay = 0;
+      int positionNotificationsAfterPlay = 0;
+      bool trackNotifications = false;
+      localPlayback.addListener(() {
+        if (trackNotifications) controllerNotificationsAfterPlay++;
+      });
+      localPlayback.playbackPositionListenable.addListener(() {
+        if (trackNotifications) positionNotificationsAfterPlay++;
+      });
+
+      localPlayback.play();
+      expect(localPlayback.isPlaying, isTrue);
+      expect(audioPlayers.length, equals(1));
+      expect(localPrimary.isPlaying, isTrue);
+      expect(audioPlayers.first.isPlaying, isTrue);
+
+      // Schedule a pending throttled scrub just before disposal
+      localTimeline.setPlayheadPosition(1.5);
+      localTimeline.setPlayheadPosition(2.0);
+
+      trackNotifications = true;
+      localPlayback.dispose();
+
+      // Active playback paused cleanly without notifying ChangeNotifier during dispose teardown
+      expect(localPlayback.isPlaying, isFalse);
+      expect(localPrimary.isPlaying, isFalse);
+      expect(audioPlayers.first.isPlaying, isFalse);
+      expect(localPlayback.audioTrackPlayers, isEmpty);
+      expect(controllerNotificationsAfterPlay, equals(0));
+      expect(positionNotificationsAfterPlay, equals(0));
+
+      // Repeated dispose / shutdown calls are idempotent and do not throw
+      localPlayback.dispose();
+      await localPlayback.shutdown();
+      await localPlayback.shutdown();
+
+      // Wait past playback/scrub timer intervals to verify timers were cancelled cleanly
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(controllerNotificationsAfterPlay, equals(0));
+
+      localTimeline.dispose();
     });
   });
 }

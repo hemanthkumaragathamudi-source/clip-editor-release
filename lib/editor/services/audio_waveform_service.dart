@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
+import '../../services/media_tool_resolver.dart';
+
 typedef ProcessRunner = Future<Process> Function(
   String executable,
   List<String> arguments,
@@ -13,21 +15,49 @@ class AudioWaveformService {
   static final AudioWaveformService _instance = AudioWaveformService._internal();
   factory AudioWaveformService() => _instance;
 
-  AudioWaveformService._internal();
+  static const int defaultMaxCacheEntries = 64;
+  final int maxCacheEntries;
+
+  AudioWaveformService._internal() : maxCacheEntries = defaultMaxCacheEntries;
 
   @visibleForTesting
-  AudioWaveformService.withRunner({this.processRunner});
+  AudioWaveformService.withRunner({
+    this.processRunner,
+    this.maxCacheEntries = defaultMaxCacheEntries,
+  });
 
   ProcessRunner? processRunner;
 
   final Map<String, List<double>> _cache = {};
 
+  int get cacheCount => _cache.length;
+
+  void _writeCacheEntry(String key, List<double> peaks) {
+    if (maxCacheEntries <= 0) return;
+    _cache.remove(key);
+    while (_cache.length >= maxCacheEntries) {
+      _cache.remove(_cache.keys.first);
+    }
+    _cache[key] = peaks;
+  }
+
   /// Returns cached peaks for [key] (file path or asset ID) if available.
-  List<double>? getCachedPeaks(String key) => _cache[key];
+  List<double>? getCachedPeaks(String key) {
+    final peaks = _cache.remove(key);
+    if (peaks != null) {
+      _cache[key] = peaks;
+    }
+    return peaks;
+  }
 
   /// Manually sets peaks in cache (useful for preloaded project data or testing).
   void setCachedPeaks(String key, List<double> peaks) {
-    _cache[key] = peaks;
+    _writeCacheEntry(key, peaks);
+  }
+
+  /// Retains only cached peaks whose key is in [activeAssetIds].
+  void retainAssets(Set<String> activeAssetIds) {
+    _cache.removeWhere((key, _) => !activeAssetIds.contains(key));
   }
 
   /// Clears the peak cache.
@@ -45,8 +75,9 @@ class AudioWaveformService {
     int targetSamplesPerSecond = 50,
   }) async {
     final cacheKey = assetId ?? filePath;
-    if (_cache.containsKey(cacheKey) && _cache[cacheKey]!.isNotEmpty) {
-      return _cache[cacheKey]!;
+    final cached = getCachedPeaks(cacheKey);
+    if (cached != null && cached.isNotEmpty) {
+      return cached;
     }
 
     if (!File(filePath).existsSync()) {
@@ -55,7 +86,10 @@ class AudioWaveformService {
 
     try {
       final starter = processRunner ?? Process.start;
-      final process = await starter('ffmpeg', [
+      final ffmpegExe = processRunner != null
+          ? 'ffmpeg'
+          : MediaToolResolver.resolve('ffmpeg');
+      final process = await starter(ffmpegExe, [
         '-i',
         filePath,
         '-vn',
@@ -104,7 +138,7 @@ class AudioWaveformService {
           peaks.add(normalized);
         }
 
-        _cache[cacheKey] = peaks;
+        _writeCacheEntry(cacheKey, peaks);
         return peaks;
       }
     } catch (e) {
@@ -116,7 +150,7 @@ class AudioWaveformService {
     // Graceful fallback: generate synthetic gentle peak curve if audio file exists
     // but FFmpeg was unavailable or failed
     final fallbackPeaks = _generateFallbackPeaks();
-    _cache[cacheKey] = fallbackPeaks;
+    _writeCacheEntry(cacheKey, fallbackPeaks);
     return fallbackPeaks;
   }
 

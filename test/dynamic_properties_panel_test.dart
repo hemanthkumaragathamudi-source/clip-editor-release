@@ -252,5 +252,41 @@ void main() {
         expect(controller.getSelectedClip()!.opacity, 0.9); // Unchanged
       },
     );
+
+    testWidgets(
+      '7. Project Overview Total Duration excludes hidden tracks and updates on visibility toggle',
+      (WidgetTester tester) async {
+        final hiddenLongTrack = TimelineTrack(
+          id: 't-hid-long',
+          type: 'video',
+          isHidden: true,
+          clips: [
+            TimelineClip(
+              id: 'clip-hid-long',
+              mediaAssetId: 'a-vid',
+              timelineStartTime: 10.0,
+              sourceDuration: 15.0, // 25.0s if visible
+            ),
+          ],
+        );
+        project.tracks.add(hiddenLongTrack);
+        controller.setProject(project);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: PropertiesPanel(controller: controller)),
+          ),
+        );
+
+        // Longest visible clip is clip-audio-1 (2..8s = 8.00s); clip-video-1 ends at 3.67s, clip-text-1 at 3.00s
+        expect(find.text('8.00s'), findsOneWidget);
+        expect(find.text('25.00s'), findsNothing);
+
+        // Unhiding longer track immediately updates Project Overview Total Duration
+        controller.toggleTrackVisibility(hiddenLongTrack);
+        await tester.pumpAndSettle();
+        expect(find.text('25.00s'), findsOneWidget);
+      },
+    );
   });
 }

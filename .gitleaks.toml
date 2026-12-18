@@ -1,0 +1,16 @@
+title = "Clip Editor Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Exclude local build/venv caches and explicit synthetic dummy test fixtures"
+paths = [
+  '''^build/''',
+  '''^backend/venv/''',
+  '''^\.dart_tool/''',
+]
+regexes = [
+  '''AIzaSy(?:SecretApiKey|TestSecretKey|TestKey)[0-9]+''',
+  '''gsk_(?:test_secret_|SuperSecretGroqKey|AnotherSecretGroqKey|LiveSecret|LeakedProviderKey)[0-9]+''',
+]

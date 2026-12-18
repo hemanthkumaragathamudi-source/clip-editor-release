@@ -107,6 +107,33 @@ void main() {
         if (tempFile.existsSync()) tempFile.deleteSync();
       }
     });
+
+    test('Phase 3B-6: AudioWaveformService enforces LRU bound and retainAssets cleanup', () {
+      final service = AudioWaveformService.withRunner(maxCacheEntries: 3);
+
+      service.setCachedPeaks('asset-1', [0.1]);
+      service.setCachedPeaks('asset-2', [0.2]);
+      service.setCachedPeaks('asset-3', [0.3]);
+      expect(service.cacheCount, equals(3));
+
+      // Access asset-1 so asset-2 becomes least-recently-used
+      expect(service.getCachedPeaks('asset-1'), equals([0.1]));
+
+      // Adding asset-4 evicts asset-2 while preserving asset-1 and asset-3
+      service.setCachedPeaks('asset-4', [0.4]);
+      expect(service.cacheCount, equals(3));
+      expect(service.getCachedPeaks('asset-2'), isNull);
+      expect(service.getCachedPeaks('asset-1'), equals([0.1]));
+      expect(service.getCachedPeaks('asset-3'), equals([0.3]));
+      expect(service.getCachedPeaks('asset-4'), equals([0.4]));
+
+      // retainAssets drops assets not in the active project
+      service.retainAssets({'asset-1', 'asset-4'});
+      expect(service.cacheCount, equals(2));
+      expect(service.getCachedPeaks('asset-3'), isNull);
+      expect(service.getCachedPeaks('asset-1'), equals([0.1]));
+      expect(service.getCachedPeaks('asset-4'), equals([0.4]));
+    });
   });
 
   group('AudioWaveformPainter Tests', () {

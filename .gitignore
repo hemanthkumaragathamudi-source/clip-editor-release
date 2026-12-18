@@ -46,5 +46,25 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+# Backend virtual environments
 backend/venv
 backend/.venv/
+
+# Environment and secret files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+
+# Python caches and test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/

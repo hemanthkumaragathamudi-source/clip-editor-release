@@ -122,8 +122,17 @@ void main() {
     });
 
     test('Deleted video track releases secondary player lease safely', () {
-      // Add a 2nd video track
+      // Add a 2nd video track with a usable video clip
       final secTrack = timelineController.addTrack('video');
+      secTrack.clips.add(
+        TimelineClip(
+          id: 'c-sec-del',
+          mediaAssetId: 'a1',
+          timelineStartTime: 0.0,
+          sourceDuration: 5.0,
+        ),
+      );
+      timelineController.markProjectDirty();
       timelineController.setPlayheadPosition(0.0);
 
       // Lease should be active
@@ -137,8 +146,17 @@ void main() {
     });
 
     test('Reordering secondary video track to foreground releases former secondary lease', () {
-      // Add a 2nd video track (index 4)
+      // Add a 2nd video track (index 4) with a usable video clip
       final secTrack = timelineController.addTrack('video');
+      secTrack.clips.add(
+        TimelineClip(
+          id: 'c-sec-reord',
+          mediaAssetId: 'a1',
+          timelineStartTime: 0.0,
+          sourceDuration: 5.0,
+        ),
+      );
+      timelineController.markProjectDirty();
       timelineController.setPlayheadPosition(0.0);
       expect(playbackController.activeVideoLeases.containsKey(secTrack.id), true);
 

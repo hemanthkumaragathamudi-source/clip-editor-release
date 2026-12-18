@@ -274,13 +274,7 @@ class _PropertiesPanelState extends State<PropertiesPanel> {
       return const Center(child: Text('No project loaded'));
     }
 
-    double totalDuration = 0.0;
-    for (final track in project.tracks) {
-      for (final clip in track.clips) {
-        final end = clip.timelineEndTime;
-        if (end > totalDuration) totalDuration = end;
-      }
-    }
+    final double totalDuration = widget.controller.playableTimelineDuration;
 
     final videoTracks = project.tracks.where((t) => t.type == 'video').length;
     final audioTracks = project.tracks.where((t) => t.type == 'audio').length;

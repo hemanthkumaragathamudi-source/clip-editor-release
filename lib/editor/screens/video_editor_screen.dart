@@ -19,6 +19,7 @@ import '../services/audio_waveform_service.dart';
 import '../services/media_probe_service.dart';
 import '../services/project_storage_service.dart';
 import '../services/srt_parser.dart';
+import '../services/video_thumbnail_service.dart';
 import '../theme/editor_theme.dart';
 import '../widgets/interactive_timeline.dart';
 import '../widgets/media_library_panel.dart';
@@ -31,6 +32,7 @@ class VideoEditorScreen extends StatefulWidget {
   final BackendService? backendService;
   final EditorProject? initialProject;
   final bool isActive;
+  final bool disposeMediaPlayer;
 
   const VideoEditorScreen({
     super.key,
@@ -39,6 +41,7 @@ class VideoEditorScreen extends StatefulWidget {
     this.backendService,
     this.initialProject,
     this.isActive = true,
+    this.disposeMediaPlayer = true,
   });
 
   @override
@@ -146,12 +149,17 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
     _editorFocusNode.dispose();
     _playbackController.removeListener(_onPlaybackStateChanged);
     _timelineController.removeListener(_onTimelineStateChanged);
-    _primaryDisposalCoordinator.coordinatePrimaryDisposal(
-      slot0Handle: _playbackController.slot0Handle,
-      primaryPlayer: widget.mediaPlayerService,
-    );
+    final slot0Handle = _playbackController.slot0Handle;
     _playbackController.dispose();
     _timelineController.dispose();
+    if (widget.disposeMediaPlayer) {
+      _primaryDisposalCoordinator.coordinatePrimaryDisposal(
+        slot0Handle: slot0Handle,
+        primaryPlayer: widget.mediaPlayerService,
+      );
+    }
+    AudioWaveformService().clearCache();
+    VideoThumbnailService().pruneCache();
     if (widget.backendService == null) {
       _backendService.stopBackend();
     }
@@ -171,6 +179,9 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
         TimelineTrack(id: 't-txt', type: 'text', clips: []),
       ],
     );
+
+    AudioWaveformService().clearCache();
+    VideoThumbnailService().pruneCache();
 
     setState(() {
       _projectFolderPath = null;
@@ -568,6 +579,10 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
       final projectDir = isDir ? path : p.dirname(path);
 
       if (!mounted) return false;
+
+      final retainedIds = project.mediaAssets.map((a) => a.id).toSet();
+      AudioWaveformService().retainAssets(retainedIds);
+      VideoThumbnailService().pruneCache(retainedAssetIds: retainedIds);
 
       setState(() {
         _projectFolderPath = projectDir;
@@ -1688,6 +1703,18 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
 
                             final alignX = (textConfig.xPos.clamp(0.0, 1.0) * 2.0) - 1.0;
                             final alignY = (textConfig.yPos.clamp(0.0, 1.0) * 2.0) - 1.0;
+                            const double textReferenceShortSide = 360.0;
+                            final double shortSide = math.min(
+                              canvasWidth,
+                              canvasHeight,
+                            );
+                            final double previewScale =
+                                (shortSide.isFinite && shortSide > 0)
+                                    ? (shortSide / textReferenceShortSide)
+                                    : 1.0;
+                            final double scaledFontSize =
+                                (textConfig.fontSize * previewScale)
+                                    .clamp(6.0, double.infinity);
 
                             textOverlays.add(
                               Align(
@@ -1695,13 +1722,13 @@ class _VideoEditorScreenState extends State<VideoEditorScreen> {
                                 child: Opacity(
                                   opacity: opacity,
                                   child: Padding(
-                                    padding: const EdgeInsets.all(8.0),
+                                    padding: EdgeInsets.all(8.0 * previewScale),
                                     child: Text(
                                       textConfig.text,
                                       textAlign: align,
                                       style: TextStyle(
                                         fontFamily: textConfig.fontFamily,
-                                        fontSize: textConfig.fontSize,
+                                        fontSize: scaledFontSize,
                                         color: color,
                                         shadows: const [
                                           Shadow(

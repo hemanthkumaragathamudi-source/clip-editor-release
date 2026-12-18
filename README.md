@@ -1,69 +1,94 @@
 # Clip Editor
 
-Clip Editor is a Windows desktop media-editing application under development, built with Flutter and Dart.
+Clip Editor is a Windows desktop AI-assisted video editing application built with Flutter/Dart and a local Python/FastAPI media backend.
 
-## Project goals
+## Current Features
 
-- Select and inspect local video files.
-- Use AI APIs to transcribe speech and suggest interesting video highlights.
-- Let users review, select, and approve clips before export.
-- Process media locally with FFmpeg.
-- Keep development and AI processing within a ₹0 budget using free tools and eligible free API tiers.
+- **AI Clip Studio:**
+  - Open and preview local video files (`media_kit` / `libmpv`).
+  - Extract audio locally with FFmpeg and transcribe speech via the Groq Whisper API (`whisper-large-v3`).
+  - Analyze transcripts with Google Gemini (`google-genai`) to generate ranked highlight clip suggestions with exclusion history for iterative discovery.
+  - Export user-selected clips locally into a `ClipEditorExports` directory beside the source video.
+- **Multi-Track Video Editor:**
+  - Edit multi-track timelines (`video`, `audio`, `caption`, and `text` tracks) with trimming, splitting, snapping, playback speed, transforms, opacity, and fades.
+  - Automatic filmstrip thumbnail generation, audio waveform extraction, and isolated duration probing via FFmpeg/ffprobe.
+  - Import captions from `.srt` files, Whisper JSON, or AI Clip Studio transcripts, and style on-screen text overlays.
+  - Save and load projects (`.clipproj` / `.json`) with relative media path recovery.
+  - Render full timeline exports (`.mp4`, `.mkv`, `.mov`, `.webm`) asynchronously with real-time progress, ETA, and cancellation.
 
-## Planned technology stack
+## Architecture
 
-- **Desktop UI:** Flutter and Dart
-- **Backend:** Python
-- **Speech transcription:** Whisper through Groq Free API (`whisper-large-v3`)
-- **Media processing:** FFmpeg
-- **Source control and coding workflow:** Git, GitHub, and Google Jules
+- **Desktop Frontend (Flutter / Dart):** Renders the UI, manages project state, stores user-supplied API keys in Windows Credential Manager via `flutter_secure_storage`, and manages the backend process lifecycle (`WindowsProcessGuardian` using a Win32 Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
+- **Local Backend (Python / FastAPI):** Binds exclusively to `127.0.0.1` on an ephemeral port (or adopts a compatible local dev server on port `8000` if unauthenticated), validates loopback `Host` headers, authenticates requests via a per-launch random `X-Clip-Editor-Token` passed over `stdin`, and executes FFmpeg/ffprobe subprocesses safely without shell invocation.
 
-## Setup Instructions (Windows)
+## Requirements (Windows)
 
-1. Ensure **Flutter** is installed and correctly configured for Windows Desktop development (`flutter doctor`).
-2. Ensure **Python 3** is installed and accessible in the system PATH.
-3. Install **FFmpeg** and add it to your system PATH. The backend uses FFmpeg to process and extract audio from selected video files.
-4. Clone the repository.
-5. Create a virtual environment inside the `backend` folder and install requirements:
+1. **Flutter SDK** (configured for Windows desktop: `flutter doctor`).
+2. **Python 3.14** (or compatible Python 3) for the local backend.
+3. **FFmpeg & ffprobe** available via:
+   - `CLIP_EDITOR_FFMPEG_PATH` / `CLIP_EDITOR_FFPROBE_PATH`, or
+   - Bundled `<AppDir>\tools\ffmpeg\bin\`, or
+   - System `PATH` (e.g., `winget install Gyan.FFmpeg`).
+
+## Setup & Running Locally
+
+1. Clone the repository.
+2. Install Flutter dependencies:
+   ```cmd
+   flutter pub get
+   ```
+3. Set up the Python backend virtual environment:
    ```cmd
    cd backend
    python -m venv venv
    venv\Scripts\activate
-   pip install -r requirements.txt
+   pip install -r requirements-dev.txt
+   cd ..
    ```
-6. Obtain a free API key from [Groq](https://console.groq.com/).
-7. Run the application: `flutter run -d windows`.
-8. Supply the API key via the application's UI settings panel before transcribing. The API key is securely saved on your machine using Windows Credential Manager.
+4. *(Optional)* Review `.env.example` for supported backend environment variables (`GEMINI_API_KEY`, `GEMINI_MODEL`, timeouts, and FFmpeg path overrides). Never commit real `.env` files.
+5. Run the desktop app:
+   ```cmd
+   flutter run -d windows
+   ```
+6. Enter your **Groq API Key** (free tier at [Groq Console](https://console.groq.com/)) and/or **Gemini API Key** (from [Google AI Studio](https://aistudio.google.com/)) in the AI Clip Studio settings panel. Keys are stored locally in Windows Credential Manager, never hardcoded in the repository.
 
-## Running Tests
+## Packaging a Standalone Windows Release
 
-### Flutter Tests
-The `media_kit` library relies on native OS-specific binaries (e.g., `libmpv-2.dll` on Windows).
-To run the Flutter unit tests via `flutter test`, we utilize a Mock implementation `MockMediaPlayerService` which prevents `Cannot find libmpv-2.dll in your system %PATH%` errors and cleanly separates UI verification from native playback testing without requiring you to install additional DLLs onto your dev machine's PATH.
+Use the packaging script to build the Windows release executable and stage an isolated Python runtime beside it:
 
-### Backend Tests
-Python tests can be executed sequentially using `pytest`:
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\package_windows_release.ps1
+```
+
+Pass `-BundleFfmpeg` (with `-FfmpegBinDir` if needed) only if you intend to redistribute FFmpeg binaries in accordance with FFmpeg's GPLv3 license terms.
+
+## Running Tests & Security Checks
+
+### Flutter
 ```cmd
-cd backend
-python -m pytest test_main.py
+flutter analyze --no-pub
+flutter test --no-pub
+```
+*(Note: Flutter unit/widget tests use `MockMediaPlayerService` so they run cleanly without `libmpv-2.dll` on PATH.)*
+
+### Python Backend
+```cmd
+backend\venv\Scripts\python.exe -m pytest backend -q
+bandit -r backend -x backend\venv,backend\test_main.py,backend\test_timeline_renderer.py,backend\conftest.py -ll
+pip-audit -r backend\requirements.txt
 ```
 
 ## Privacy & Rate Limits
 
-- **Privacy:** Media files are processed locally via FFmpeg. However, extracted audio is sent to the Groq API for transcription. Do not use this tool on sensitive or private videos.
-- **Limits:** We chunk audio into segments. Be aware that the Groq free tier API has rate limits (both requests per minute and tokens per minute). Large videos may exceed these limits. Audio files are limited to 25MB per chunk by Groq API.
+- Video and audio processing happens locally with FFmpeg.
+- Only extracted audio chunks (when using transcription) are sent to Groq, and only transcript text/timestamps (when using highlight analysis) are sent to Google Gemini. Do not upload sensitive or private media to external AI APIs without consent.
 
-## Development status
+## Security Reporting
 
-The initial Flutter Windows desktop application has been created and runs locally. AI integration, clip selection, and video export are planned development milestones.
-
-## Project principles
-
-- Never export clips without explicit user approval.
-- Never modify the original source video.
-- Never silently switch to paid API usage.
-- Keep API keys and secrets out of source control.
+If you discover a security vulnerability, please do not disclose it in a public issue before maintainers can review it. Report it privately through GitHub Security Advisories or by contacting the repository maintainer directly.
 
 ## License
 
-No license has been selected yet.
+Clip Editor's original source code in this repository is licensed under the [MIT License](LICENSE).
+
+Third-party tools and dependencies (such as FFmpeg/ffprobe, Whisper, Google GenAI, Groq SDKs, Python packages, and Flutter/Dart packages including `media_kit`/`libmpv`) remain governed by their respective licenses. If you distribute standalone builds that bundle FFmpeg binaries, ensure compliance with the bundled FFmpeg build's license (for example, GPLv3 or LGPL depending on the FFmpeg build used).

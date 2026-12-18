@@ -58,6 +58,11 @@ class TimelineController extends ChangeNotifier {
   String? _propertyEditSessionKey;
   bool _hasNonUndoableChanges = false;
   bool _hasUncommittedPropertyPreview = false;
+  bool _isVisibilityPlayheadClamp = false;
+
+  /// True while [toggleTrackVisibility] is clamping the playhead to the
+  /// reduced playable boundary so playback listeners do not treat it as a scrub.
+  bool get isVisibilityPlayheadClamp => _isVisibilityPlayheadClamp;
 
   // Settings
   static const double minZoom = 0.1;
@@ -115,11 +120,13 @@ class TimelineController extends ChangeNotifier {
   bool get canZoomIn => _project != null && _zoomLevel < maxZoom - 1e-6;
   bool get canFitTimeline => canFitTimelineForViewport(_timelineViewportWidth);
   bool get canStepBackward =>
-      _project != null && totalTimelineDuration > 0.0 && _playheadPosition > 1e-6;
+      _project != null &&
+      playableTimelineDuration > 0.0 &&
+      _playheadPosition > 1e-6;
   bool get canStepForward =>
       _project != null &&
-      totalTimelineDuration > 0.0 &&
-      _playheadPosition < totalTimelineDuration - 1e-6;
+      playableTimelineDuration > 0.0 &&
+      _playheadPosition < playableTimelineDuration - 1e-6;
 
   /// Returns whether Fit Timeline can execute for the given [viewportWidth].
   bool canFitTimelineForViewport(double viewportWidth) {
@@ -1415,7 +1422,22 @@ class TimelineController extends ChangeNotifier {
 
   /// Toggles track visibility.
   void toggleTrackVisibility(TimelineTrack track) {
+    final prevPlayable = playableTimelineDuration;
     track.isHidden = !track.isHidden;
+    if (track.isHidden) {
+      final maxPlayable = playableTimelineDuration;
+      if (maxPlayable < prevPlayable && _playheadPosition > maxPlayable) {
+        _playheadPosition = maxPlayable > 0.0 ? maxPlayable : 0.0;
+        if (playheadNotifier.value != _playheadPosition) {
+          _isVisibilityPlayheadClamp = true;
+          try {
+            playheadNotifier.value = _playheadPosition;
+          } finally {
+            _isVisibilityPlayheadClamp = false;
+          }
+        }
+      }
+    }
     markProjectDirty();
   }
 
@@ -1466,6 +1488,23 @@ class TimelineController extends ChangeNotifier {
     executeCommand(ReorderTrackCommand(project: _project!, oldIndex: oldIndex, newIndex: newIndex));
   }
 
+  /// Returns the maximum end time across visible (non-hidden) tracks in the project,
+  /// matching preview playback and export duration semantics, or 0.0 if none.
+  double get playableTimelineDuration {
+    if (_project == null) return 0.0;
+    double maxEnd = 0.0;
+    for (final track in _project!.tracks) {
+      if (track.isHidden) continue;
+      for (final clip in track.clips) {
+        final end = clip.timelineStartTime + clip.timelineDuration;
+        if (end > maxEnd) {
+          maxEnd = end;
+        }
+      }
+    }
+    return maxEnd;
+  }
+
   /// Returns the maximum end time across all tracks and clips in the project,
   /// or 0.0 if there are no clips or no project loaded.
   double get totalTimelineDuration {
@@ -1483,12 +1522,12 @@ class TimelineController extends ChangeNotifier {
   }
 
   /// Steps playhead forward or backward by [frames] at given [fps].
-  /// Clamped between 0.0 and the project's total timeline duration (or 0.0 if empty).
+  /// Clamped between 0.0 and the project's playable timeline duration (or 0.0 if none).
   /// Scrolls the timeline viewport minimally if the new playhead falls off-screen.
   void stepFrame(int frames, {double fps = 30.0}) {
     if (fps <= 0) fps = 30.0;
     final stepSeconds = frames / fps;
-    final maxDuration = totalTimelineDuration;
+    final maxDuration = playableTimelineDuration;
     final targetPosition = playheadPosition + stepSeconds;
     final clamped = maxDuration > 0
         ? targetPosition.clamp(0.0, maxDuration)

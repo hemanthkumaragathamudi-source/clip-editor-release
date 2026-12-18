@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
+import 'package:path/path.dart' as p;
 import '../models/transcript_item.dart';
 import '../widgets/video_input_section.dart';
 import '../widgets/transcript_section.dart';
@@ -132,7 +133,9 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
 
   @override
   void dispose() {
-    _mediaPlayerService.dispose();
+    if (widget.mediaPlayerService == null) {
+      _mediaPlayerService.dispose();
+    }
     if (widget.backendService == null) {
       _backendService.stopBackend();
     }
@@ -408,7 +411,23 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
 
   void _handleOpenClip(String path) {
     try {
-      Process.start('explorer.exe', [path]);
+      final normalizedPath = p.normalize(path);
+      if (!File(normalizedPath).existsSync()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Exported clip file could not be found on disk.'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+      if (Platform.isWindows) {
+        Process.start('explorer.exe', [normalizedPath]);
+      } else if (Platform.isMacOS) {
+        Process.start('open', [normalizedPath]);
+      } else if (Platform.isLinux) {
+        Process.start('xdg-open', [normalizedPath]);
+      }
     } catch (e) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -422,12 +441,27 @@ class _ClipEditorScreenState extends State<ClipEditorScreen> {
   void _handleOpenFolder() {
     if (_selectedVideoFilename == null) return;
 
-    // In this milestone, the backend creates a 'ClipEditorExports' folder
-    // next to the selected video file.
+    // The backend creates a 'ClipEditorExports' folder next to the selected video file.
     try {
-      final String dir =
-          '${_selectedVideoFilename!.substring(0, _selectedVideoFilename!.lastIndexOf(RegExp(r'[\\/]')))}\\ClipEditorExports';
-      Process.start('explorer.exe', [dir]);
+      final normalizedDir = p.normalize(
+        p.join(p.dirname(_selectedVideoFilename!), 'ClipEditorExports'),
+      );
+      if (!Directory(normalizedDir).existsSync()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Export folder does not exist yet. Export a clip first.'),
+            backgroundColor: Colors.orange,
+          ),
+        );
+        return;
+      }
+      if (Platform.isWindows) {
+        Process.start('explorer.exe', [normalizedDir]);
+      } else if (Platform.isMacOS) {
+        Process.start('open', [normalizedDir]);
+      } else if (Platform.isLinux) {
+        Process.start('xdg-open', [normalizedDir]);
+      }
     } catch (e) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(

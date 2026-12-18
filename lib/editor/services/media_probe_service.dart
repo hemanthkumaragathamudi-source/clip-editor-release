@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../../services/media_tool_resolver.dart';
+
 typedef ProcessRunner = Future<ProcessResult> Function(
   String executable,
   List<String> arguments,
@@ -85,10 +87,16 @@ class MediaProbeService {
     }
 
     final runner = processRunner ?? Process.run;
+    final ffprobeExe = processRunner != null
+        ? 'ffprobe'
+        : MediaToolResolver.resolve('ffprobe');
+    final ffmpegExe = processRunner != null
+        ? 'ffmpeg'
+        : MediaToolResolver.resolve('ffmpeg');
 
     // 1. Try ffprobe (fastest, cleanest format=duration output)
     try {
-      final probeResult = await runner('ffprobe', [
+      final probeResult = await runner(ffprobeExe, [
         '-v',
         'error',
         '-show_entries',
@@ -111,7 +119,7 @@ class MediaProbeService {
 
     // 2. Try ffmpeg header parsing fallback
     try {
-      final ffmpegResult = await runner('ffmpeg', [
+      final ffmpegResult = await runner(ffmpegExe, [
         '-i',
         filePath,
       ]).timeout(const Duration(seconds: 4));

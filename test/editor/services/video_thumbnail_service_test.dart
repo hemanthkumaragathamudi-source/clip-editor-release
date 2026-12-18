@@ -475,5 +475,70 @@ void main() {
       expect(File(pathB).existsSync(), isFalse);
       expect(cacheDir.existsSync(), isFalse);
     });
+
+    test('Phase 3B-6: Memory cache enforces LRU bound and pruneCache safely cleans unused temp directories', () async {
+      final inFlightCompleter = Completer<int>();
+      final service = VideoThumbnailService.custom(
+        customCacheDir: cacheDir,
+        maxMemoryCacheEntries: 2,
+        processRunner: (exe, args) async {
+          final targetFile = File(args.last);
+          await targetFile.parent.create(recursive: true);
+          await targetFile.writeAsBytes([1, 2, 3]);
+          if (args.last.contains('assetC')) {
+            return _FakeProcess(exitCode: inFlightCompleter.future);
+          }
+          return _FakeProcess();
+        },
+      );
+
+      final pathA = await service.getThumbnail(
+        filePath: sourceVideoFile.path,
+        assetId: 'assetA',
+        sourceTimeSeconds: 1.0,
+      );
+      final pathB = await service.getThumbnail(
+        filePath: sourceVideoFile.path,
+        assetId: 'assetB',
+        sourceTimeSeconds: 1.0,
+      );
+      expect(service.memoryCacheCount, equals(2));
+
+      // Refresh assetA recency in LRU cache
+      final sig = VideoThumbnailService.getSourceSignature(sourceVideoFile);
+      final keyA = VideoThumbnailService.buildCacheKey(
+        assetId: 'assetA',
+        sourceSignature: sig,
+        quantizedMs: 1000,
+      );
+      final keyB = VideoThumbnailService.buildCacheKey(
+        assetId: 'assetB',
+        sourceSignature: sig,
+        quantizedMs: 1000,
+      );
+      expect(service.getCachedThumbnailPath(keyA), equals(pathA));
+
+      // Start an active extraction for assetC while pruning unused assetB
+      final futureC = service.getThumbnail(
+        filePath: sourceVideoFile.path,
+        assetId: 'assetC',
+        sourceTimeSeconds: 1.0,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      await service.pruneCache(retainedAssetIds: {'assetA'});
+
+      // Retained assetA and in-flight assetC temp dirs survive; unused assetB temp dir is removed
+      expect(File(pathA!).existsSync(), isTrue);
+      expect(File(pathB!).existsSync(), isFalse);
+      expect(service.getCachedThumbnailPath(keyB), isNull);
+
+      inFlightCompleter.complete(0);
+      final pathC = await futureC;
+      expect(pathC, isNotNull);
+      expect(File(pathC!).existsSync(), isTrue);
+      // Bounded memory cache holds at most 2 entries (assetA + assetC)
+      expect(service.memoryCacheCount, equals(2));
+    });
   });
 }

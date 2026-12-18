@@ -8,12 +8,13 @@ class NativeMediaPlayerService implements MediaPlayerService {
   late final Player player;
   VideoController? controller;
   bool _initialized = false;
+  bool _disposed = false;
 
   NativeMediaPlayerService({this.enableVideo = true});
 
   @override
   void initialize() {
-    if (_initialized) return;
+    if (_initialized || _disposed) return;
     MediaKit.ensureInitialized();
     player = Player();
     if (enableVideo) {
@@ -24,6 +25,8 @@ class NativeMediaPlayerService implements MediaPlayerService {
 
   @override
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     if (_initialized) {
       player.dispose();
       _initialized = false;

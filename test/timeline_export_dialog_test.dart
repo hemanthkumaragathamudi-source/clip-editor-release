@@ -521,5 +521,28 @@ void main() {
 
       mockMediaPlayerService.dispose();
     });
+
+    test('SEC-11: resolveDefaultExportDirectory prefers Videos/Documents over Directory.current', () {
+      final winVideos = TimelineExportDialog.resolveDefaultExportDirectory(
+        environment: const {'USERPROFILE': r'C:\Users\Alice'},
+        isWindows: true,
+        directoryExists: (path) => path == r'C:\Users\Alice\Videos',
+      );
+      expect(winVideos, r'C:\Users\Alice\Videos');
+
+      final winDocsFallback = TimelineExportDialog.resolveDefaultExportDirectory(
+        environment: const {'USERPROFILE': r'C:\Users\Alice'},
+        isWindows: true,
+        directoryExists: (path) => path == r'C:\Users\Alice\Documents',
+      );
+      expect(winDocsFallback, r'C:\Users\Alice\Documents');
+
+      final tempFallback = TimelineExportDialog.resolveDefaultExportDirectory(
+        environment: const {},
+        isWindows: true,
+        directoryExists: (_) => false,
+      );
+      expect(tempFallback, Directory.systemTemp.path);
+    });
   });
 }

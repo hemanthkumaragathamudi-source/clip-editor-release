@@ -763,5 +763,238 @@ void main() {
         );
       });
     });
+
+    group('Text Overlay Preview/Export Parity (Milestone 3B-1)', () {
+      testWidgets(
+        'Text fontSize scales proportionally with preview size and aspect ratio',
+        (tester) async {
+          await tester.binding.setSurfaceSize(const Size(1280, 800));
+
+          EditorProject buildProject(int w, int h) => EditorProject(
+            id: 'p-text-scale',
+            name: 'Text Scale Test',
+            mediaAssets: [
+              MediaAsset(
+                id: 'v1',
+                path: 'video.mp4',
+                type: 'video',
+                durationSeconds: 10.0,
+              ),
+            ],
+            tracks: [
+              TimelineTrack(
+                id: 't-vid',
+                type: 'video',
+                clips: [
+                  TimelineClip(
+                    id: 'c-v1',
+                    mediaAssetId: 'v1',
+                    timelineStartTime: 0.0,
+                    sourceDuration: 10.0,
+                  ),
+                ],
+              ),
+              TimelineTrack(
+                id: 't-txt',
+                type: 'text',
+                clips: [
+                  TimelineClip(
+                    id: 'c-t1',
+                    mediaAssetId: '',
+                    timelineStartTime: 0.0,
+                    sourceDuration: 5.0,
+                    textConfig: TextOverlay(
+                      text: 'Scaled Title',
+                      fontSize: 24.0,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            exportSettings: ExportSettings(
+              resolutionWidth: w,
+              resolutionHeight: h,
+            ),
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: VideoEditorScreen(
+                mediaPlayerService: mockMediaPlayer,
+                projectStorageService: storageService,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final state = tester.state(find.byType(VideoEditorScreen)) as dynamic;
+          state.timelineController.setProject(buildProject(1280, 720));
+          state.playbackController.seek(0.5);
+          await tester.pumpAndSettle();
+
+          final size16x9Small = tester.getSize(find.byType(AspectRatio));
+          final text16x9Small = tester.widget<Text>(
+            find.descendant(
+              of: find.byType(AspectRatio),
+              matching: find.text('Scaled Title'),
+            ),
+          );
+          final shortSmall = math.min(
+            size16x9Small.width,
+            size16x9Small.height,
+          );
+          expect(
+            text16x9Small.style!.fontSize! / shortSmall,
+            closeTo(24.0 / 360.0, 0.002),
+          );
+
+          // Grow editor window -> preview fontSize grows cleanly keeping exact ratio
+          await tester.binding.setSurfaceSize(const Size(1800, 1200));
+          await tester.pumpAndSettle();
+
+          final size16x9Large = tester.getSize(find.byType(AspectRatio));
+          final text16x9Large = tester.widget<Text>(
+            find.descendant(
+              of: find.byType(AspectRatio),
+              matching: find.text('Scaled Title'),
+            ),
+          );
+          final shortLarge = math.min(
+            size16x9Large.width,
+            size16x9Large.height,
+          );
+          expect(
+            text16x9Large.style!.fontSize!,
+            greaterThan(text16x9Small.style!.fontSize!),
+          );
+          expect(
+            text16x9Large.style!.fontSize! / shortLarge,
+            closeTo(24.0 / 360.0, 0.002),
+          );
+
+          // Switch to 9:16 portrait export aspect ratio -> still scales by short side / 360
+          state.timelineController.setProject(buildProject(1080, 1920));
+          await tester.pumpAndSettle();
+
+          final size9x16 = tester.getSize(find.byType(AspectRatio));
+          final text9x16 = tester.widget<Text>(
+            find.descendant(
+              of: find.byType(AspectRatio),
+              matching: find.text('Scaled Title'),
+            ),
+          );
+          final shortPortrait = math.min(size9x16.width, size9x16.height);
+          expect(size9x16.width, lessThan(size9x16.height));
+          expect(
+            text9x16.style!.fontSize! / shortPortrait,
+            closeTo(24.0 / 360.0, 0.002),
+          );
+        },
+      );
+
+      testWidgets(
+        'Text preview honors fontFamily, alignment, fade opacity, and playbackSpeed duration',
+        (tester) async {
+          await tester.binding.setSurfaceSize(const Size(1280, 800));
+
+          final testProject = EditorProject(
+            id: 'p-text-style-speed',
+            name: 'Text Style & Speed Test',
+            mediaAssets: [
+              MediaAsset(
+                id: 'v1',
+                path: 'video.mp4',
+                type: 'video',
+                durationSeconds: 10.0,
+              ),
+            ],
+            tracks: [
+              TimelineTrack(
+                id: 't-vid',
+                type: 'video',
+                clips: [
+                  TimelineClip(
+                    id: 'c-v1',
+                    mediaAssetId: 'v1',
+                    timelineStartTime: 0.0,
+                    sourceDuration: 10.0,
+                  ),
+                ],
+              ),
+              TimelineTrack(
+                id: 't-txt',
+                type: 'text',
+                clips: [
+                  TimelineClip(
+                    id: 'c-t1',
+                    mediaAssetId: '',
+                    timelineStartTime: 1.0,
+                    sourceDuration: 4.0,
+                    playbackSpeed: 2.0, // timelineEndTime = 3.0s
+                    opacity: 0.8,
+                    fadeInSeconds: 1.0,
+                    fadeOutSeconds: 1.0,
+                    textConfig: TextOverlay(
+                      text: 'Styled Speed Text',
+                      fontFamily: 'Courier',
+                      fontSize: 24.0,
+                      alignment: 'right',
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: VideoEditorScreen(
+                mediaPlayerService: mockMediaPlayer,
+                projectStorageService: storageService,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final state = tester.state(find.byType(VideoEditorScreen)) as dynamic;
+          state.timelineController.setProject(testProject);
+
+          // t = 1.5s: halfway through 1.0s fadeIn => 0.8 * 0.5 = 0.4 opacity
+          state.playbackController.seek(1.5);
+          await tester.pumpAndSettle();
+
+          final textFinder = find.descendant(
+            of: find.byType(AspectRatio),
+            matching: find.text('Styled Speed Text'),
+          );
+          expect(textFinder, findsOneWidget);
+          final textWidget = tester.widget<Text>(textFinder);
+          expect(textWidget.style?.fontFamily, 'Courier');
+          expect(textWidget.textAlign, TextAlign.right);
+
+          final opacityFinder = find.ancestor(
+            of: textFinder,
+            matching: find.byType(Opacity),
+          );
+          expect(
+            tester.widget<Opacity>(opacityFinder.first).opacity,
+            closeTo(0.4, 0.01),
+          );
+
+          // t = 2.5s: halfway through 1.0s fadeOut before 3.0s end => 0.4 opacity
+          state.playbackController.seek(2.5);
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<Opacity>(opacityFinder.first).opacity,
+            closeTo(0.4, 0.01),
+          );
+
+          // t = 3.1s: past speed-adjusted end time 3.0s (even though 1 + 4 = 5.0)
+          state.playbackController.seek(3.1);
+          await tester.pumpAndSettle();
+          expect(textFinder, findsNothing);
+        },
+      );
+    });
   });
 }

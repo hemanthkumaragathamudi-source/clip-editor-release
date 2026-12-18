@@ -288,5 +288,142 @@ void main() {
 
       controller.dispose();
     });
+
+    test('Phase 3B-6: Audio clip boundary on one track does not force-seek unrelated continuous tracks', () async {
+      final videoAsset = MediaAsset(id: 'v1', path: 'video.mp4', type: 'video', durationSeconds: 10.0);
+      final audioAsset1 = MediaAsset(id: 'a1', path: 'sfx.mp3', type: 'audio', durationSeconds: 5.0);
+      final audioAsset2 = MediaAsset(id: 'a2', path: 'bgm.mp3', type: 'audio', durationSeconds: 10.0);
+
+      final project = EditorProject(
+        id: 'p-3b6-audio-boundary',
+        name: 'Audio Boundary Continuity',
+        mediaAssets: [videoAsset, audioAsset1, audioAsset2],
+        tracks: [
+          TimelineTrack(
+            id: 't-vid',
+            type: 'video',
+            clips: [
+              TimelineClip(id: 'cv1', mediaAssetId: 'v1', timelineStartTime: 0.0, sourceDuration: 10.0),
+            ],
+          ),
+          TimelineTrack(
+            id: 't-aud-transition',
+            type: 'audio',
+            clips: [
+              TimelineClip(id: 'ca1', mediaAssetId: 'a1', timelineStartTime: 0.0, sourceDuration: 0.12),
+              TimelineClip(id: 'ca2', mediaAssetId: 'a2', timelineStartTime: 0.12, sourceDuration: 5.0),
+            ],
+          ),
+          TimelineTrack(
+            id: 't-aud-continuous',
+            type: 'audio',
+            clips: [
+              TimelineClip(id: 'cb1', mediaAssetId: 'a2', timelineStartTime: 0.0, sourceDuration: 8.0),
+            ],
+          ),
+        ],
+      );
+
+      final playersByTrack = <int, MockAudioPlayer>{};
+      int idx = 0;
+      timelineController.setProject(project);
+      final controller = TimelinePlaybackController(
+        timelineController: timelineController,
+        mediaPlayerService: primaryVideoPlayer,
+        audioPlayerFactory: () {
+          final p = MockAudioPlayer();
+          playersByTrack[idx++] = p;
+          return p;
+        },
+      );
+
+      // Seek past 0.0 so primaryVideoPlayer.position > Duration.zero (skips 350ms startup buffer)
+      controller.seek(0.05);
+      controller.play();
+
+      final transitionPlayer = playersByTrack[0]!;
+      final continuousPlayer = playersByTrack[1]!;
+      transitionPlayer.seekPositions.clear();
+      continuousPlayer.seekPositions.clear();
+      transitionPlayer.openedPaths.clear();
+      continuousPlayer.openedPaths.clear();
+
+      // Advance across 0.12s clip boundary on t-aud-transition while t-aud-continuous remains on cb1
+      await Future<void>.delayed(const Duration(milliseconds: 140));
+
+      expect(transitionPlayer.openedPaths, equals(['bgm.mp3']));
+      expect(transitionPlayer.seekPositions.length, equals(1));
+      expect(continuousPlayer.openedPaths, isEmpty);
+      expect(continuousPlayer.seekPositions, isEmpty);
+
+      controller.dispose();
+    });
+
+    test('Phase 3B-6: Multiple audio tracks crossing boundaries in the same tick sync once cleanly', () async {
+      final videoAsset = MediaAsset(id: 'v1', path: 'video.mp4', type: 'video', durationSeconds: 10.0);
+      final a1 = MediaAsset(id: 'a1', path: 'clip1.mp3', type: 'audio', durationSeconds: 5.0);
+      final a2 = MediaAsset(id: 'a2', path: 'clip2.mp3', type: 'audio', durationSeconds: 5.0);
+
+      final project = EditorProject(
+        id: 'p-3b6-multi-boundary',
+        name: 'Simultaneous Audio Transitions',
+        mediaAssets: [videoAsset, a1, a2],
+        tracks: [
+          TimelineTrack(
+            id: 't-vid',
+            type: 'video',
+            clips: [
+              TimelineClip(id: 'cv1', mediaAssetId: 'v1', timelineStartTime: 0.0, sourceDuration: 10.0),
+            ],
+          ),
+          TimelineTrack(
+            id: 't-aud-1',
+            type: 'audio',
+            clips: [
+              TimelineClip(id: 'ca1', mediaAssetId: 'a1', timelineStartTime: 0.0, sourceDuration: 0.12),
+              TimelineClip(id: 'ca2', mediaAssetId: 'a2', timelineStartTime: 0.12, sourceDuration: 5.0),
+            ],
+          ),
+          TimelineTrack(
+            id: 't-aud-2',
+            type: 'audio',
+            clips: [
+              TimelineClip(id: 'cb1', mediaAssetId: 'a1', timelineStartTime: 0.0, sourceDuration: 0.12),
+              TimelineClip(id: 'cb2', mediaAssetId: 'a2', timelineStartTime: 0.12, sourceDuration: 5.0),
+            ],
+          ),
+        ],
+      );
+
+      final players = <MockAudioPlayer>[];
+      timelineController.setProject(project);
+      final controller = TimelinePlaybackController(
+        timelineController: timelineController,
+        mediaPlayerService: primaryVideoPlayer,
+        audioPlayerFactory: () {
+          final p = MockAudioPlayer();
+          players.add(p);
+          return p;
+        },
+      );
+
+      controller.seek(0.05);
+      controller.play();
+
+      for (final p in players) {
+        p.seekPositions.clear();
+        p.openedPaths.clear();
+      }
+
+      await Future<void>.delayed(const Duration(milliseconds: 140));
+
+      expect(players.length, equals(2));
+      expect(players[0].openedPaths, equals(['clip2.mp3']));
+      expect(players[0].seekPositions.length, equals(1));
+      expect(players[1].openedPaths, equals(['clip2.mp3']));
+      expect(players[1].seekPositions.length, equals(1));
+
+      controller.dispose();
+    });
   });
 }

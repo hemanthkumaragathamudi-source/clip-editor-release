@@ -295,8 +295,8 @@ void main() {
         processRunner: (exe, args) async {
           extractionCalls++;
           final targetFile = File(args.last);
-          await targetFile.parent.create(recursive: true);
-          await targetFile.writeAsBytes(_kValid1x1PngBytes);
+          targetFile.parent.createSync(recursive: true);
+          targetFile.writeAsBytesSync(_kValid1x1PngBytes);
           return _FakeProcess();
         },
       );
@@ -403,6 +403,52 @@ void main() {
       // Should render placeholder, no crash
       expect(find.byKey(const ValueKey('filmstrip_placeholder_0')), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Phase 3B-6: Source signature is computed once per fetch rather than once per tile', (tester) async {
+      int signatureCalls = 0;
+      int extractionCalls = 0;
+
+      final service = VideoThumbnailService.custom(
+        customCacheDir: cacheDir,
+        processRunner: (exe, args) async {
+          extractionCalls++;
+          final targetFile = File(args.last);
+          targetFile.parent.createSync(recursive: true);
+          targetFile.writeAsBytesSync(_kValid1x1PngBytes);
+          return _FakeProcess();
+        },
+      );
+
+      // 6.0s clip at 50px/s and 50px tile width -> 6 distinct tiles
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VideoFilmstripWidget(
+              filePath: sampleVideoFile.path,
+              mediaAssetId: 'asset-single-stat',
+              sourceStartTime: 0.0,
+              sourceDuration: 6.0,
+              timelineDuration: 6.0,
+              pixelsPerSecond: 50.0,
+              zoomLevel: 1.0,
+              targetTileWidth: 50.0,
+              thumbnailService: service,
+              signatureProvider: (file) {
+                signatureCalls++;
+                return VideoThumbnailService.getSourceSignature(file);
+              },
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      expect(extractionCalls, equals(6));
+      expect(signatureCalls, equals(1));
+      expect(find.byKey(const ValueKey('filmstrip_tile_0')), findsOneWidget);
+      expect(find.byKey(const ValueKey('filmstrip_tile_5')), findsOneWidget);
     });
   });
 }

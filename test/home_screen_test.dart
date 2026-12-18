@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -117,6 +119,133 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byKey(const ValueKey('project_title_text')), findsOneWidget);
   });
+
+  testWidgets('Phase 3B-6: Caller-injected MediaPlayerService is not disposed by HomeScreen or VideoEditorScreen', (
+    WidgetTester tester,
+  ) async {
+    final spyPlayer = _DisposeCountingMediaPlayer();
+    final fakeBackend = _FakeNoopBackendService();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          mediaPlayerService: spyPlayer,
+          backendService: fakeBackend,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Unmount HomeScreen
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    await tester.pumpAndSettle();
+
+    expect(spyPlayer.disposeCount, equals(0));
+  });
+
+  testWidgets('Phase 3B-6: Standalone VideoEditorScreen disposes primary player once via coordinator', (
+    WidgetTester tester,
+  ) async {
+    final spyPlayer = _DisposeCountingMediaPlayer();
+    final fakeBackend = _FakeNoopBackendService();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VideoEditorScreen(
+          mediaPlayerService: spyPlayer,
+          backendService: fakeBackend,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Unmount VideoEditorScreen
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    await tester.pumpAndSettle();
+
+    expect(spyPlayer.disposeCount, equals(1));
+  });
+
+  testWidgets('Phase 3B-8: App exit request stops owned BackendService and returns exit', (
+    WidgetTester tester,
+  ) async {
+    final mockMediaPlayer = MockMediaPlayerService();
+    final spyBackend = _SpyBackendService();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          mediaPlayerService: mockMediaPlayer,
+          backendService: spyBackend,
+          ownsBackendForTesting: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final response = await tester.binding.handleRequestAppExit();
+    expect(response, equals(ui.AppExitResponse.exit));
+    expect(spyBackend.stopCallCount, equals(1));
+
+    // Unmounting afterward calls stopBackend cleanly without duplicating issues
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    await tester.pumpAndSettle();
+    expect(spyBackend.stopCallCount, equals(2));
+  });
+
+  testWidgets('Phase 3B-8: App exit request does not stop externally injected BackendService', (
+    WidgetTester tester,
+  ) async {
+    final mockMediaPlayer = MockMediaPlayerService();
+    final spyBackend = _SpyBackendService();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          mediaPlayerService: mockMediaPlayer,
+          backendService: spyBackend,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final response = await tester.binding.handleRequestAppExit();
+    expect(response, equals(ui.AppExitResponse.exit));
+    expect(spyBackend.stopCallCount, equals(0));
+  });
+}
+
+class _SpyBackendService extends BackendService {
+  int stopCallCount = 0;
+
+  @override
+  Future<void> initBackend({
+    int defaultExternalPort = 8000,
+    bool checkExisting = true,
+    String? baseDirectory,
+    String? pythonExecutablePath,
+    bool rethrowOnError = false,
+    ProcessStarter? processStarter,
+    http.Client? httpClient,
+  }) async {}
+
+  @override
+  Future<void> stopBackend() async {
+    stopCallCount++;
+  }
+
+  @override
+  bool get isHealthy => true;
+}
+
+class _DisposeCountingMediaPlayer extends MockMediaPlayerService {
+  int disposeCount = 0;
+
+  @override
+  void dispose() {
+    disposeCount++;
+    super.dispose();
+  }
 }
 
 class _FakeNoopBackendService extends BackendService {

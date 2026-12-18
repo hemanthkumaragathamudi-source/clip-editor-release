@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../../services/media_tool_resolver.dart';
+
 typedef ProcessRunner = Future<Process> Function(
   String executable,
   List<String> arguments,
@@ -34,28 +36,34 @@ class VideoThumbnailService {
 
   factory VideoThumbnailService() => _instance;
 
+  static const int defaultMaxMemoryCacheEntries = 500;
+
   VideoThumbnailService._internal({
     Directory? customCacheDir,
   })  : cacheDir = customCacheDir ?? _defaultCacheDir(),
         processRunner = null,
         maxConcurrent = 2,
-        ffmpegExecutable = 'ffmpeg';
+        maxMemoryCacheEntries = defaultMaxMemoryCacheEntries,
+        ffmpegExecutable = MediaToolResolver.resolve('ffmpeg');
 
   @visibleForTesting
   VideoThumbnailService.custom({
     Directory? customCacheDir,
     this.processRunner,
     this.maxConcurrent = 2,
+    this.maxMemoryCacheEntries = defaultMaxMemoryCacheEntries,
     this.ffmpegExecutable = 'ffmpeg',
   }) : cacheDir = customCacheDir ?? _defaultCacheDir();
 
   final Directory cacheDir;
   ProcessRunner? processRunner;
   final int maxConcurrent;
+  final int maxMemoryCacheEntries;
   final String ffmpegExecutable;
 
   final Map<String, String> _memoryCache = {};
   final Map<String, Future<String?>> _inFlight = {};
+  final Map<String, int> _inFlightAssetCounts = {};
   final List<_ExtractionTask> _queue = [];
   int _activeExtractions = 0;
 
@@ -106,10 +114,22 @@ class VideoThumbnailService {
     return '${assetId}_${sourceSignature}_${quantizedMs}ms_h$thumbnailHeight';
   }
 
+  void _writeMemoryCache(String cacheKey, String path) {
+    if (maxMemoryCacheEntries <= 0) return;
+    _memoryCache.remove(cacheKey);
+    while (_memoryCache.length >= maxMemoryCacheEntries) {
+      _memoryCache.remove(_memoryCache.keys.first);
+    }
+    _memoryCache[cacheKey] = path;
+  }
+
   /// Checks if a thumbnail path is already in the in-memory cache and valid.
   String? getCachedThumbnailPath(String cacheKey) {
     final path = _memoryCache[cacheKey];
     if (path != null && File(path).existsSync()) {
+      // Refresh LRU recency
+      _memoryCache.remove(cacheKey);
+      _memoryCache[cacheKey] = path;
       return path;
     }
     if (path != null) {
@@ -165,7 +185,7 @@ class VideoThumbnailService {
     final targetFile = File(targetPath);
 
     if (targetFile.existsSync() && targetFile.lengthSync() > 0) {
-      _memoryCache[cacheKey] = targetPath;
+      _writeMemoryCache(cacheKey, targetPath);
       return targetPath;
     }
 
@@ -175,6 +195,7 @@ class VideoThumbnailService {
     }
 
     // 4. Schedule extraction task through bounded concurrency queue
+    _inFlightAssetCounts[assetId] = (_inFlightAssetCounts[assetId] ?? 0) + 1;
     final future = _scheduleExtraction(
       file: file,
       targetDir: targetDir,
@@ -189,11 +210,17 @@ class VideoThumbnailService {
     try {
       final result = await future;
       if (result != null) {
-        _memoryCache[cacheKey] = result;
+        _writeMemoryCache(cacheKey, result);
       }
       return result;
     } finally {
       _inFlight.remove(cacheKey);
+      final remaining = (_inFlightAssetCounts[assetId] ?? 1) - 1;
+      if (remaining <= 0) {
+        _inFlightAssetCounts.remove(assetId);
+      } else {
+        _inFlightAssetCounts[assetId] = remaining;
+      }
     }
   }
 
@@ -331,6 +358,49 @@ class VideoThumbnailService {
         if (kDebugMode) {
           debugPrint('[VideoThumbnailService] Error clearing asset cache: $e');
         }
+      }
+    }
+  }
+
+  /// Prunes unused in-memory and disk thumbnail caches for assets no longer in
+  /// [retainedAssetIds], safely skipping any asset with an active extraction.
+  Future<void> pruneCache({Set<String> retainedAssetIds = const {}}) async {
+    bool isRetainedKey(String key) {
+      for (final id in retainedAssetIds) {
+        if (key.startsWith('${id}_')) return true;
+      }
+      for (final id in _inFlightAssetCounts.keys) {
+        if (key.startsWith('${id}_')) return true;
+      }
+      return false;
+    }
+
+    _memoryCache.removeWhere((key, _) => !isRetainedKey(key));
+
+    if (!await cacheDir.exists()) return;
+    final retainedFolders = <String>{
+      for (final id in retainedAssetIds) _sanitizeFileName(id),
+      for (final id in _inFlightAssetCounts.keys) _sanitizeFileName(id),
+    };
+
+    try {
+      await for (final entity in cacheDir.list(followLinks: false)) {
+        if (entity is Directory) {
+          final folderName = p.basename(entity.path);
+          if (!retainedFolders.contains(folderName)) {
+            try {
+              await entity.delete(recursive: true);
+            } catch (e) {
+              if (kDebugMode) {
+                debugPrint('[VideoThumbnailService] Error pruning asset cache: $e');
+              }
+            }
+          }
+        }
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[VideoThumbnailService] Error enumerating cache dir: $e');
       }
     }
   }

@@ -21,6 +21,48 @@ class TimelineExportDialog extends StatefulWidget {
     this.onExportSettingsChanged,
   });
 
+  /// Resolves a safe user-owned default directory for exported videos.
+  /// Prefers Videos, then Documents, then user home, falling back to systemTemp.
+  static String resolveDefaultExportDirectory({
+    Map<String, String>? environment,
+    bool? isWindows,
+    bool Function(String path)? directoryExists,
+  }) {
+    final windows = isWindows ?? Platform.isWindows;
+    final context = windows ? p.windows : p.posix;
+    final env = environment ?? Platform.environment;
+    final existsFn = directoryExists ?? (path) => Directory(path).existsSync();
+
+    final home = windows
+        ? (env['USERPROFILE'] ?? env['HOME'])
+        : (env['HOME'] ?? env['USERPROFILE']);
+
+    if (home != null && home.trim().isNotEmpty) {
+      final trimmedHome = home.trim();
+      final candidates = windows
+          ? [
+              context.join(trimmedHome, 'Videos'),
+              context.join(trimmedHome, 'Documents'),
+              trimmedHome,
+            ]
+          : [
+              context.join(trimmedHome, 'Videos'),
+              context.join(trimmedHome, 'Movies'),
+              context.join(trimmedHome, 'Documents'),
+              trimmedHome,
+            ];
+      for (final candidate in candidates) {
+        try {
+          if (existsFn(candidate)) {
+            return candidate;
+          }
+        } catch (_) {}
+      }
+    }
+
+    return Directory.systemTemp.path;
+  }
+
   @override
   State<TimelineExportDialog> createState() => _TimelineExportDialogState();
 }
@@ -60,8 +102,7 @@ class _TimelineExportDialogState extends State<TimelineExportDialog> {
     final safeName = widget.project.name.replaceAll(RegExp(r'[^\w\s-]'), '').trim().replaceAll(' ', '_');
     final filename = '${safeName.isNotEmpty ? safeName : "Exported_Video"}.mp4';
 
-    // Default to user's local directory or temp
-    final defaultDir = Directory.current.path;
+    final defaultDir = TimelineExportDialog.resolveDefaultExportDirectory();
     final defaultOut = p.join(defaultDir, filename);
     _outputPathController = TextEditingController(text: defaultOut);
   }

@@ -52,6 +52,8 @@ class VideoFilmstripWidget extends StatefulWidget {
   final Color? placeholderColor;
   final Color? overlayColor;
   final VideoThumbnailService? thumbnailService;
+  @visibleForTesting
+  final String Function(File)? signatureProvider;
 
   const VideoFilmstripWidget({
     super.key,
@@ -70,6 +72,7 @@ class VideoFilmstripWidget extends StatefulWidget {
     this.placeholderColor,
     this.overlayColor,
     this.thumbnailService,
+    this.signatureProvider,
   });
 
   /// Pure helper to compute tile positions and source timestamps from clip geometry.
@@ -189,37 +192,45 @@ class _VideoFilmstripWidgetState extends State<VideoFilmstripWidget> {
     final validQuantizedMs = _tiles.map((t) => t.quantizedMs).toSet();
     _tilePaths.removeWhere((ms, _) => !validQuantizedMs.contains(ms));
 
+    if (_tiles.isEmpty) return;
+
+    // Validate source existence and compute signature once per fetch rather than per tile
+    final file = File(widget.filePath);
+    if (!file.existsSync()) {
+      return;
+    }
+    final signature =
+        (widget.signatureProvider ?? VideoThumbnailService.getSourceSignature)(file);
+    final thumbHeight = widget.thumbnailHeight.round();
+
     for (final tile in _tiles) {
       if (_tilePaths.containsKey(tile.quantizedMs)) {
         continue;
       }
 
       // Check for an immediate in-memory cache hit first
-      final file = File(widget.filePath);
-      if (file.existsSync()) {
-        final signature = VideoThumbnailService.getSourceSignature(file);
-        final cacheKey = VideoThumbnailService.buildCacheKey(
-          assetId: widget.mediaAssetId,
-          sourceSignature: signature,
-          quantizedMs: tile.quantizedMs,
-          thumbnailHeight: widget.thumbnailHeight.round(),
-        );
+      final cacheKey = VideoThumbnailService.buildCacheKey(
+        assetId: widget.mediaAssetId,
+        sourceSignature: signature,
+        quantizedMs: tile.quantizedMs,
+        thumbnailHeight: thumbHeight,
+      );
 
-        final memPath = _service.getCachedThumbnailPath(cacheKey);
-        if (memPath != null) {
-          _tilePaths[tile.quantizedMs] = memPath;
-          continue;
-        }
+      final memPath = _service.getCachedThumbnailPath(cacheKey);
+      if (memPath != null) {
+        _tilePaths[tile.quantizedMs] = memPath;
+        continue;
       }
 
-      // Asynchronously request from thumbnail service
+      // Asynchronously request from thumbnail service using precomputed signature
       _service
           .getThumbnail(
             filePath: widget.filePath,
             assetId: widget.mediaAssetId,
             sourceTimeSeconds: tile.sourceTimeSeconds,
             quantizationIntervalMs: widget.quantizationIntervalMs,
-            thumbnailHeight: widget.thumbnailHeight.round(),
+            thumbnailHeight: thumbHeight,
+            explicitSignature: signature,
           )
           .then((path) {
             if (!mounted || currentGen != _loadGeneration) return;

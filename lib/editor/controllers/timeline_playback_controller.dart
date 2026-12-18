@@ -206,9 +206,19 @@ class TimelinePlaybackController extends ChangeNotifier {
 
   EditorProject? get project => timelineController.project;
 
+  double _clampToPlayableDuration(double timelinePos) {
+    final totalDuration = getTotalTimelineDuration();
+    if (totalDuration <= 0.0) return 0.0;
+    return timelinePos.clamp(0.0, totalDuration);
+  }
+
   void _onPlayheadNotifierChanged() {
     if (_disposed || _isShuttingDown) return;
     if (_isInternalPlayheadUpdate) return;
+    if (timelineController.isVisibilityPlayheadClamp) {
+      _lastObservedPlayhead = timelineController.playheadPosition;
+      return;
+    }
 
     final currentPos = timelineController.playheadPosition;
     if ((currentPos - _lastObservedPlayhead).abs() > 0.001) {
@@ -216,10 +226,7 @@ class TimelinePlaybackController extends ChangeNotifier {
       if (!_isPlaying) {
         _hasPausedPlayback = false;
       }
-      final totalDuration = getTotalTimelineDuration();
-      final clampedPos = totalDuration > 0
-          ? currentPos.clamp(0.0, totalDuration)
-          : (currentPos < 0 ? 0.0 : currentPos);
+      final clampedPos = _clampToPlayableDuration(currentPos);
       playbackPositionNotifier.value = clampedPos;
 
       // Controlled seek dispatch: throttle intermediate seeks and debounce trailing target
@@ -239,8 +246,14 @@ class TimelinePlaybackController extends ChangeNotifier {
       // Apply live speed, track visibility, mute, and volume edits without resetting playback clock
       _syncActivePropertiesDuringPlayback(playbackPositionNotifier.value);
     } else {
-      // Refresh active video, secondary leases, and audio players when project/properties change while paused
-      _syncWithTimeline(timelineController.playheadPosition);
+      final targetPos = _clampToPlayableDuration(
+        _hasPausedPlayback
+            ? playbackPositionNotifier.value
+            : timelineController.playheadPosition,
+      );
+      playbackPositionNotifier.value = targetPos;
+      // Refresh active video, secondary leases, and audio players when project/properties change while paused/stopped
+      _syncWithTimeline(targetPos);
     }
   }
 
@@ -250,8 +263,15 @@ class TimelinePlaybackController extends ChangeNotifier {
     final currentProj = project;
     if (currentProj == null) return;
 
+    if (timelineController.totalTimelineDuration <= 0) {
+      playbackPositionNotifier.value = 0.0;
+      pause();
+      return;
+    }
+
     final totalDuration = getTotalTimelineDuration();
-    if (totalDuration <= 0) {
+    if (totalDuration > 0 && timelinePos >= totalDuration) {
+      playbackPositionNotifier.value = totalDuration;
       pause();
       return;
     }
@@ -403,10 +423,7 @@ class TimelinePlaybackController extends ChangeNotifier {
     _lastScrubSeekTime = DateTime.now();
     _pendingScrubTimelinePos = null;
 
-    final totalDuration = getTotalTimelineDuration();
-    final clampedPos = totalDuration > 0
-        ? timelinePos.clamp(0.0, totalDuration)
-        : (timelinePos < 0 ? 0.0 : timelinePos);
+    final clampedPos = _clampToPlayableDuration(timelinePos);
 
     playbackPositionNotifier.value = clampedPos;
 
@@ -449,10 +466,7 @@ class TimelinePlaybackController extends ChangeNotifier {
     }
     _hasPausedPlayback = false;
     _isPreviewScrubbing = true;
-    final totalDuration = getTotalTimelineDuration();
-    final clampedPos = totalDuration > 0
-        ? timelinePos.clamp(0.0, totalDuration)
-        : (timelinePos < 0 ? 0.0 : timelinePos);
+    final clampedPos = _clampToPlayableDuration(timelinePos);
     _handleScrubSeek(clampedPos);
   }
 
@@ -567,21 +581,9 @@ class TimelinePlaybackController extends ChangeNotifier {
     return null;
   }
 
-  /// Returns the maximum end time across all tracks and clips in the project.
+  /// Returns the maximum end time across visible (non-hidden) tracks in the project.
   double getTotalTimelineDuration() {
-    final currentProject = project;
-    if (currentProject == null) return 0.0;
-
-    double maxEnd = 0.0;
-    for (final track in currentProject.tracks) {
-      for (final clip in track.clips) {
-        final end = clip.timelineStartTime + clip.timelineDuration;
-        if (end > maxEnd) {
-          maxEnd = end;
-        }
-      }
-    }
-    return maxEnd;
+    return timelineController.playableTimelineDuration;
   }
 
   /// Finds the media asset associated with [clip].
@@ -597,6 +599,20 @@ class TimelinePlaybackController extends ChangeNotifier {
     }
   }
 
+  bool _hasEligibleVideoClip(TimelineTrack track) {
+    for (final clip in track.clips) {
+      if (clip.timelineDuration <= 0.0) continue;
+      final asset = getAssetForClip(clip);
+      if (asset != null &&
+          asset.type == 'video' &&
+          asset.path.trim().isNotEmpty &&
+          !asset.isMissing) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Updates video track leases based on track priority (upper tracks foreground, lower background).
   void _updateVideoTrackLeases() {
     final currentProject = project;
@@ -606,36 +622,35 @@ class TimelinePlaybackController extends ChangeNotifier {
         .where((t) => t.type == 'video' && !t.isHidden)
         .toList();
 
-    final activeTrackIds = visibleVideoTracks.map((t) => t.id).toSet();
+    // Foreground track (top-most visible video track) uses slot-0 (primary player).
+    // Secondary tracks (indices 1..) are eligible for pool leases only when they
+    // contain at least one usable non-image video clip.
+    final eligibleSecondaryTracks = <TimelineTrack>[];
+    final eligibleSecondaryTrackIds = <String>{};
+    for (int i = 1; i < visibleVideoTracks.length; i++) {
+      final track = visibleVideoTracks[i];
+      if (_hasEligibleVideoClip(track)) {
+        eligibleSecondaryTracks.add(track);
+        eligibleSecondaryTrackIds.add(track.id);
+      }
+    }
 
-    // Release leases for tracks that are no longer visible or deleted
+    // Release leases for tracks that are hidden, deleted, promoted to foreground
+    // (visibleVideoTracks[0]), or no longer contain an eligible video clip.
     final releasedTracks = _activeVideoLeases.keys
-        .where((id) => !activeTrackIds.contains(id))
+        .where((id) => !eligibleSecondaryTrackIds.contains(id))
         .toList();
     for (final trackId in releasedTracks) {
       _activeVideoLeases.remove(trackId);
       _secondaryTrackLoadedAsset.remove(trackId);
       poolManager.releaseLease(trackId);
     }
-    _overflowUnleasedTracks.removeWhere((id) => !activeTrackIds.contains(id));
+    _overflowUnleasedTracks.removeWhere(
+      (id) => !eligibleSecondaryTrackIds.contains(id),
+    );
 
-    // Phase 5B correction: When track ordering changes and a secondary video track
-    // becomes the foreground track (visibleVideoTracks[0]), immediately and safely
-    // release its former secondary player lease.
-    if (visibleVideoTracks.isNotEmpty) {
-      final foregroundTrackId = visibleVideoTracks[0].id;
-      if (_activeVideoLeases.containsKey(foregroundTrackId)) {
-        _activeVideoLeases.remove(foregroundTrackId);
-        _secondaryTrackLoadedAsset.remove(foregroundTrackId);
-        poolManager.releaseLease(foregroundTrackId);
-      }
-      _overflowUnleasedTracks.remove(foregroundTrackId);
-    }
-
-    // Foreground track (top-most visible video track) uses slot-0 (primary player)
-    // Secondary tracks (indices 1..) lease secondary players from pool
-    for (int i = 1; i < visibleVideoTracks.length; i++) {
-      final track = visibleVideoTracks[i];
+    // Acquire leases for eligible secondary tracks within pool limits
+    for (final track in eligibleSecondaryTracks) {
       if (!_activeVideoLeases.containsKey(track.id)) {
         final lease = poolManager.acquireLease(track.id);
         if (lease != null) {
@@ -954,10 +969,7 @@ class TimelinePlaybackController extends ChangeNotifier {
   /// Synchronizes both the playback clock and the user's editing playhead.
   void seek(double timelinePosition) {
     _flushPendingScrubSeek();
-    final totalDuration = getTotalTimelineDuration();
-    final clampedPos = totalDuration > 0
-        ? timelinePosition.clamp(0.0, totalDuration)
-        : (timelinePosition < 0 ? 0.0 : timelinePosition);
+    final clampedPos = _clampToPlayableDuration(timelinePosition);
 
     _hasPausedPlayback = false;
     playbackPositionNotifier.value = clampedPos;
@@ -1039,8 +1051,25 @@ class TimelinePlaybackController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _pausePlayersInternal() {
+    mediaPlayerService.pause();
+    if (_activeClip != null) {
+      final speed = _activeClip!.playbackSpeed > 0 ? _activeClip!.playbackSpeed : 1.0;
+      mediaPlayerService.setPlaybackRate(speed);
+    }
+    for (final handle in poolManager.handles.values) {
+      if (handle.handleId != 'slot-0') {
+        handle.player.pause();
+      }
+    }
+    for (final player in _audioTrackPlayers.values) {
+      player.pause();
+    }
+  }
+
   /// Pauses playback.
   void pause() {
+    if (_disposed) return;
     if (!_isPlaying && _playbackTimer == null) return;
 
     _flushPendingScrubSeek();
@@ -1055,19 +1084,7 @@ class TimelinePlaybackController extends ChangeNotifier {
     _isSeeking = false;
     _targetSeekMs = null;
 
-    mediaPlayerService.pause();
-    if (_activeClip != null) {
-      final speed = _activeClip!.playbackSpeed > 0 ? _activeClip!.playbackSpeed : 1.0;
-      mediaPlayerService.setPlaybackRate(speed);
-    }
-    for (final handle in poolManager.handles.values) {
-      if (handle.handleId != 'slot-0') {
-        handle.player.pause();
-      }
-    }
-    for (final player in _audioTrackPlayers.values) {
-      player.pause();
-    }
+    _pausePlayersInternal();
     notifyListeners();
   }
 
@@ -1076,8 +1093,9 @@ class TimelinePlaybackController extends ChangeNotifier {
   void stop() {
     pause();
     _hasPausedPlayback = false;
-    playbackPositionNotifier.value = timelineController.playheadPosition;
-    _syncWithTimeline(timelineController.playheadPosition, forceSeek: true);
+    final clampedPos = _clampToPlayableDuration(timelineController.playheadPosition);
+    playbackPositionNotifier.value = clampedPos;
+    _syncWithTimeline(clampedPos, forceSeek: true);
     notifyListeners();
   }
 
@@ -1409,6 +1427,8 @@ class TimelinePlaybackController extends ChangeNotifier {
     // Check audio track clip boundaries and smoothly update audio track volumes
     final currentProject = project;
     if (currentProject != null) {
+      Set<String>? transitionedTrackIds;
+
       for (final track in currentProject.tracks) {
         if (track.type != 'audio' || track.isHidden) continue;
 
@@ -1422,19 +1442,46 @@ class TimelinePlaybackController extends ChangeNotifier {
         }
 
         final state = _audioTrackStates[track.id];
-        if (activeClip?.id != state?.currentClipId) {
-          // Boundary crossed on audio track; resync audio
-          _syncAudioTracks(newPos, forceSeek: true);
-        } else if (activeClip != null) {
-          // Continuous playback on audio track; smoothly update fade/volume & check drift
+        final asset = activeClip != null ? getAssetForClip(activeClip) : null;
+        final bool assetChanged = activeClip != null &&
+            asset != null &&
+            state != null &&
+            state.currentAssetPath != asset.path;
+
+        if (activeClip?.id != state?.currentClipId || assetChanged) {
+          (transitionedTrackIds ??= <String>{}).add(track.id);
+        }
+      }
+
+      if (transitionedTrackIds != null) {
+        // Perform a single non-forced sync so only transitioned tracks seek/open.
+        _syncAudioTracks(newPos, forceSeek: false);
+      }
+
+      for (final track in currentProject.tracks) {
+        if (track.type != 'audio' || track.isHidden) continue;
+        if (transitionedTrackIds?.contains(track.id) == true) continue;
+
+        TimelineClip? activeClip;
+        for (final clip in track.clips) {
+          if (newPos >= clip.timelineStartTime &&
+              newPos < clip.timelineStartTime + clip.timelineDuration) {
+            activeClip = clip;
+            break;
+          }
+        }
+
+        if (activeClip != null) {
           final player = _audioTrackPlayers[track.id];
           final state = _audioTrackStates[track.id];
           if (player != null && state != null) {
-            _applyAudioVolumeIfChanged(
-              player,
-              state,
-              calculateEffectiveVolume(track, activeClip, newPos),
-            );
+            if (transitionedTrackIds == null) {
+              _applyAudioVolumeIfChanged(
+                player,
+                state,
+                calculateEffectiveVolume(track, activeClip, newPos),
+              );
+            }
             _checkAndCorrectAudioDrift(track, activeClip, newPos);
           }
         }
@@ -1447,7 +1494,17 @@ class TimelinePlaybackController extends ChangeNotifier {
     if (_isShuttingDown) return;
     _isShuttingDown = true;
 
-    pause();
+    if (!_disposed) {
+      pause();
+    } else {
+      _playbackTimer?.cancel();
+      _playbackTimer = null;
+      _scrubDebounceTimer?.cancel();
+      _scrubDebounceTimer = null;
+      _pendingScrubTimelinePos = null;
+      _stopwatch.stop();
+      _isPlaying = false;
+    }
 
     // Dispose audio players synchronously before awaiting pool shutdown
     for (final player in _audioTrackPlayers.values) {
@@ -1463,7 +1520,8 @@ class TimelinePlaybackController extends ChangeNotifier {
   @override
   void dispose() {
     if (_disposed) return;
-    _disposed = true;
+
+    // Stop timers, debouncers, and timeline listeners before tearing down notifiers/players
     _playbackTimer?.cancel();
     _playbackTimer = null;
     _scrubDebounceTimer?.cancel();
@@ -1472,12 +1530,24 @@ class TimelinePlaybackController extends ChangeNotifier {
     _stopwatch.stop();
     timelineController.playheadNotifier.removeListener(_onPlayheadNotifierChanged);
     timelineController.removeListener(_onTimelineControllerChanged);
-    playbackPositionNotifier.dispose();
+
+    if (_isPlaying) {
+      _isPlaying = false;
+      _hasPausedPlayback = true;
+      _isStartingUp = false;
+      _isSeeking = false;
+      _targetSeekMs = null;
+      _pausePlayersInternal();
+    }
+
     for (final player in _audioTrackPlayers.values) {
       player.dispose();
     }
     _audioTrackPlayers.clear();
     _audioTrackStates.clear();
+
+    _disposed = true;
+    playbackPositionNotifier.dispose();
     shutdown();
     super.dispose();
   }

@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:clip_editor/services/backend_service.dart';
+import 'package:clip_editor/services/media_tool_resolver.dart';
+import 'package:clip_editor/services/windows_process_guardian.dart';
 import 'package:clip_editor/models/analysis_models.dart';
 import 'package:clip_editor/models/transcript_item.dart';
 
@@ -951,17 +954,562 @@ void main() {
       await service.stopBackend();
       expect(trackingProcess.killCount, 1);
     });
+
+    test('Packaged executable-relative python runtime wins over CWD', () {
+      final root = Directory.systemTemp.createTempSync('backend_pkg_rel_');
+      try {
+        final exeDir = p.join(root.path, 'app');
+        final exePath = p.join(exeDir, 'clip_editor.exe');
+        final packagedPy = p.join(exeDir, 'backend', 'runtime', 'python.exe');
+        final packagedMain = p.join(exeDir, 'backend', 'main.py');
+        final devCwd = p.join(root.path, 'dev_repo');
+        final devPy = p.join(devCwd, 'backend', 'venv', 'Scripts', 'python.exe');
+        final devMain = p.join(devCwd, 'backend', 'main.py');
+
+        File(exePath).createSync(recursive: true);
+        File(packagedPy).createSync(recursive: true);
+        File(packagedMain).createSync(recursive: true);
+        File(devPy).createSync(recursive: true);
+        File(devMain).createSync(recursive: true);
+
+        final service = BackendService();
+        final resolved = service.resolveBackendDeploymentPaths(
+          executablePath: exePath,
+          currentDirectory: devCwd,
+          isWindows: true,
+        );
+
+        expect(resolved.isPackaged, isTrue);
+        expect(resolved.rootDirectory, exeDir);
+        expect(resolved.pythonExecutable, packagedPy);
+        expect(resolved.mainScriptPath, packagedMain);
+      } finally {
+        root.deleteSync(recursive: true);
+      }
+    });
+
+    test('Packaged backend directory throws when bundled Python runtime is missing', () {
+      final root = Directory.systemTemp.createTempSync('backend_pkg_missing_');
+      try {
+        final exeDir = p.join(root.path, 'app');
+        final exePath = p.join(exeDir, 'clip_editor.exe');
+        final packagedMain = p.join(exeDir, 'backend', 'main.py');
+        File(exePath).createSync(recursive: true);
+        File(packagedMain).createSync(recursive: true);
+
+        final service = BackendService();
+        expect(
+          () => service.resolveBackendDeploymentPaths(
+            executablePath: exePath,
+            currentDirectory: root.path,
+            isWindows: true,
+          ),
+          throwsA(
+            isA<FileSystemException>().having(
+              (e) => e.message,
+              'message',
+              contains('Packaged Python runtime executable not found'),
+            ),
+          ),
+        );
+      } finally {
+        root.deleteSync(recursive: true);
+      }
+    });
+
+    test('Falls back to ancestor dev workspace when executable has no packaged backend', () {
+      final root = Directory.systemTemp.createTempSync('backend_dev_ancestor_');
+      try {
+        final devMain = p.join(root.path, 'backend', 'main.py');
+        final devPy = p.join(root.path, 'backend', 'venv', 'Scripts', 'python.exe');
+        final nestedExe = p.join(
+          root.path,
+          'build',
+          'windows',
+          'x64',
+          'runner',
+          'Release',
+          'clip_editor.exe',
+        );
+        final unrelatedCwd = p.join(root.path, 'unrelated_cwd');
+        Directory(unrelatedCwd).createSync(recursive: true);
+        File(devMain).createSync(recursive: true);
+        File(devPy).createSync(recursive: true);
+        File(nestedExe).createSync(recursive: true);
+
+        final service = BackendService();
+        final resolved = service.resolveBackendDeploymentPaths(
+          executablePath: nestedExe,
+          currentDirectory: unrelatedCwd,
+          isWindows: true,
+        );
+
+        expect(resolved.isPackaged, isFalse);
+        expect(resolved.rootDirectory, root.path);
+        expect(resolved.pythonExecutable, devPy);
+        expect(resolved.mainScriptPath, devMain);
+      } finally {
+        root.deleteSync(recursive: true);
+      }
+    });
+
+    test('MediaToolResolver prefers bundled sidecar binaries and builds child env', () {
+      final root = Directory.systemTemp.createTempSync('media_tool_rel_');
+      try {
+        final exePath = p.join(root.path, 'clip_editor.exe');
+        final bundledFfmpeg = p.join(root.path, 'tools', 'ffmpeg', 'bin', 'ffmpeg.exe');
+        final bundledFfprobe = p.join(root.path, 'tools', 'ffmpeg', 'bin', 'ffprobe.exe');
+        File(exePath).createSync(recursive: true);
+        File(bundledFfmpeg).createSync(recursive: true);
+        File(bundledFfprobe).createSync(recursive: true);
+
+        expect(
+          MediaToolResolver.resolve(
+            'ffmpeg',
+            executablePath: exePath,
+            environment: const {},
+            isWindows: true,
+          ),
+          bundledFfmpeg,
+        );
+        expect(
+          MediaToolResolver.resolve(
+            'ffprobe',
+            executablePath: exePath,
+            environment: const {},
+            isWindows: true,
+          ),
+          bundledFfprobe,
+        );
+
+        final env = MediaToolResolver.buildBackendEnvironment(
+          executablePath: exePath,
+          baseEnvironment: const {'PATH': r'C:\Windows\System32'},
+          isWindows: true,
+        );
+        expect(env, isNotNull);
+        expect(env!['CLIP_EDITOR_FFMPEG_PATH'], bundledFfmpeg);
+        expect(env['CLIP_EDITOR_FFPROBE_PATH'], bundledFfprobe);
+        expect(
+          env['PATH'],
+          startsWith('${p.join(root.path, 'tools', 'ffmpeg', 'bin')};'),
+        );
+      } finally {
+        root.deleteSync(recursive: true);
+      }
+    });
+
+    test('Managed backend termination awaits guardian cleanup and clears state', () async {
+      final tempDir = Directory.systemTemp.createTempSync('backend_guardian_');
+      HttpServer? testServer;
+      try {
+        final fakeGuardian = _RecordingGuardian();
+        final service = BackendService(
+          processGuardianFactory: () => fakeGuardian,
+        );
+        final expectedPython = service.getPythonExecutablePath(
+          baseDirectory: tempDir.path,
+        );
+        File(expectedPython).createSync(recursive: true);
+        File(p.join(tempDir.path, 'backend', 'main.py')).createSync(recursive: true);
+
+        final trackingProc = _TrackingProcess();
+        await service.startBackend(
+          baseDirectory: tempDir.path,
+          processStarter: (exec, args) async {
+            final port = int.parse(args[args.indexOf('--port') + 1]);
+            testServer = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+            testServer!.listen((req) {
+              req.response
+                ..statusCode = 200
+                ..headers.contentType = ContentType.json
+                ..write(jsonEncode({'status': 'ok'}))
+                ..close();
+            });
+            return trackingProc;
+          },
+        );
+
+        expect(service.isHealthy, isTrue);
+        expect(fakeGuardian.attachedPids, [trackingProc.pid]);
+
+        // Concurrent/repeated stopBackend calls remain idempotent
+        await Future.wait([
+          service.stopBackend(),
+          service.stopBackend(),
+        ]);
+
+        expect(fakeGuardian.terminateCalls, 1);
+        expect(service.isHealthy, isFalse);
+        expect(service.port, isNull);
+        expect(service.mode, BackendMode.none);
+      } finally {
+        await testServer?.close(force: true);
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('stopBackend interrupts in-flight startup polling and terminates spawned process', () async {
+      final tempDir = Directory.systemTemp.createTempSync('backend_abort_start_');
+      try {
+        final fakeGuardian = _RecordingGuardian();
+        final service = BackendService(
+          processGuardianFactory: () => fakeGuardian,
+        );
+        final expectedPython = service.getPythonExecutablePath(
+          baseDirectory: tempDir.path,
+        );
+        File(expectedPython).createSync(recursive: true);
+        File(p.join(tempDir.path, 'backend', 'main.py')).createSync(recursive: true);
+
+        final trackingProc = _TrackingProcess();
+        final processSpawned = Completer<void>();
+
+        final initFuture = service.initBackend(
+          checkExisting: false,
+          baseDirectory: tempDir.path,
+          processStarter: (exec, args) async {
+            if (!processSpawned.isCompleted) {
+              processSpawned.complete();
+            }
+            return trackingProc;
+          },
+        );
+
+        await processSpawned.future;
+        await service.stopBackend();
+        await initFuture;
+
+        expect(fakeGuardian.terminateCalls, greaterThanOrEqualTo(1));
+        expect(service.isHealthy, isFalse);
+        expect(service.mode, BackendMode.none);
+        expect(service.backendProcessPid, isNull);
+      } finally {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('stopBackend handles already-exited process and guardian errors cleanly', () async {
+      final tempDir = Directory.systemTemp.createTempSync('backend_err_stop_');
+      HttpServer? testServer;
+      try {
+        final throwingGuardian = _RecordingGuardian(throwOnTerminate: true);
+        final service = BackendService(
+          processGuardianFactory: () => throwingGuardian,
+        );
+        final expectedPython = service.getPythonExecutablePath(
+          baseDirectory: tempDir.path,
+        );
+        File(expectedPython).createSync(recursive: true);
+        File(p.join(tempDir.path, 'backend', 'main.py')).createSync(recursive: true);
+
+        final exitedProc = _TrackingProcess(alreadyExited: true);
+        await service.startBackend(
+          baseDirectory: tempDir.path,
+          processStarter: (exec, args) async {
+            final port = int.parse(args[args.indexOf('--port') + 1]);
+            testServer = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+            testServer!.listen((req) {
+              req.response
+                ..statusCode = 200
+                ..headers.contentType = ContentType.json
+                ..write(jsonEncode({'status': 'ok'}))
+                ..close();
+            });
+            return exitedProc;
+          },
+        );
+
+        await service.stopBackend();
+        expect(throwingGuardian.terminateCalls, 1);
+        expect(service.isHealthy, isFalse);
+        expect(service.backendProcessPid, isNull);
+      } finally {
+        await testServer?.close(force: true);
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('startBackend cleans up partially started process when health checks fail', () async {
+      final tempDir = Directory.systemTemp.createTempSync('backend_health_fail_');
+      try {
+        final fakeGuardian = _RecordingGuardian();
+        final service = BackendService(
+          processGuardianFactory: () => fakeGuardian,
+        );
+        final expectedPython = service.getPythonExecutablePath(
+          baseDirectory: tempDir.path,
+        );
+        File(expectedPython).createSync(recursive: true);
+        File(p.join(tempDir.path, 'backend', 'main.py')).createSync(recursive: true);
+
+        final trackingProc = _TrackingProcess();
+        await service.startBackend(
+          baseDirectory: tempDir.path,
+          processStarter: (exec, args) async => trackingProc,
+        );
+
+        expect(service.isHealthy, isFalse);
+        expect(service.mode, BackendMode.none);
+        expect(service.backendProcessPid, isNull);
+        expect(fakeGuardian.terminateCalls, 1);
+      } finally {
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('SEC-04: Managed startup passes session token via stdin, attaches header, and rotates on restart', () async {
+      final tempDir = Directory.systemTemp.createTempSync('backend_auth_stdin_');
+      HttpServer? testServer;
+      try {
+        final service = BackendService(
+          deliverAuthTokenViaStdinWhenInjected: true,
+        );
+        final expectedPython = service.getPythonExecutablePath(
+          baseDirectory: tempDir.path,
+        );
+        File(expectedPython).createSync(recursive: true);
+        File(p.join(tempDir.path, 'backend', 'main.py')).createSync(recursive: true);
+
+        final capturedTokens = <String>[];
+        final seenRequestTokens = <String?>[];
+        List<String>? capturedArgs;
+
+        Future<Process> startFakeAuthenticatedServer(String exec, List<String> args) async {
+          capturedArgs = args;
+          final port = int.parse(args[args.indexOf('--port') + 1]);
+          final proc = _StdinRecordingProcess(onLine: (line) {
+            capturedTokens.add(line);
+          });
+
+          await testServer?.close(force: true);
+          testServer = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+          testServer!.listen((req) {
+            seenRequestTokens.add(req.headers.value(BackendService.authTokenHeader));
+            if (req.uri.path == '/health') {
+              req.response
+                ..statusCode = 200
+                ..headers.contentType = ContentType.json
+                ..write(jsonEncode({'status': 'ok', 'auth_required': true}))
+                ..close();
+            } else if (req.uri.path == '/render-timeline/job-1') {
+              final expected = capturedTokens.isNotEmpty ? capturedTokens.last : '';
+              final got = req.headers.value(BackendService.authTokenHeader);
+              if (got != expected) {
+                req.response
+                  ..statusCode = 401
+                  ..close();
+              } else {
+                req.response
+                  ..statusCode = 200
+                  ..headers.contentType = ContentType.json
+                  ..write(jsonEncode({'job_id': 'job-1', 'status': 'completed'}))
+                  ..close();
+              }
+            }
+          });
+          return proc;
+        }
+
+        // First launch
+        await service.startBackend(
+          baseDirectory: tempDir.path,
+          processStarter: startFakeAuthenticatedServer,
+        );
+        expect(service.isHealthy, isTrue);
+        expect(service.hasSessionToken, isTrue);
+        expect(capturedArgs, contains('--auth-token-stdin'));
+        expect(capturedTokens.length, 1);
+        expect(capturedArgs!.join(' '), isNot(contains(capturedTokens.first)));
+
+        final status = await service.getRenderJobStatus('job-1');
+        expect(status['status'], 'completed');
+        expect(seenRequestTokens.last, capturedTokens.first);
+
+        // Shutdown clears session token
+        await service.stopBackend();
+        expect(service.hasSessionToken, isFalse);
+
+        // Restart generates a fresh distinct token
+        await service.startBackend(
+          baseDirectory: tempDir.path,
+          processStarter: startFakeAuthenticatedServer,
+        );
+        expect(capturedTokens.length, 2);
+        expect(capturedTokens[1], isNot(equals(capturedTokens[0])));
+
+        await service.stopBackend();
+      } finally {
+        await testServer?.close(force: true);
+        tempDir.deleteSync(recursive: true);
+      }
+    });
+
+    test('SEC-04: External backend reporting auth_required=true is not adopted', () async {
+      final service = BackendService();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final port = server.port;
+
+      server.listen((req) {
+        if (req.uri.path == '/health') {
+          req.response
+            ..statusCode = 200
+            ..headers.contentType = ContentType.json
+            ..write(jsonEncode({'status': 'ok', 'auth_required': true}))
+            ..close();
+        }
+      });
+
+      try {
+        final compatible = await service.verifyBackendCompatibility(port);
+        expect(compatible, isFalse);
+      } finally {
+        await server.close(force: true);
+      }
+    });
+
+    test('SEC-09: HTTP API calls enforce timeouts and throw descriptive errors', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final openSockets = <HttpResponse>[];
+      server.listen((req) {
+        // Intentionally never respond to trigger client timeout
+        openSockets.add(req.response);
+      });
+
+      const shortTimeout = Duration(milliseconds: 50);
+      final service = BackendService(
+        transcribeTimeout: shortTimeout,
+        analyzeHighlightsTimeout: shortTimeout,
+        exportClipsTimeout: shortTimeout,
+        renderTimelineTimeout: shortTimeout,
+        renderStatusTimeout: shortTimeout,
+        cancelRenderTimeout: shortTimeout,
+      );
+      service.portForTesting = server.port;
+
+      try {
+        await expectLater(
+          service.transcribeVideo('a.mp4', apiKey: 'k'),
+          throwsA(isA<Exception>().having((e) => e.toString(), 'msg', contains('timed out'))),
+        );
+        await expectLater(
+          service.analyzeHighlights(segments: [], requestedCount: 1),
+          throwsA(isA<Exception>().having((e) => e.toString(), 'msg', contains('timed out'))),
+        );
+        await expectLater(
+          service.exportClips(videoPath: 'a.mp4', clips: []),
+          throwsA(isA<Exception>().having((e) => e.toString(), 'msg', contains('timed out'))),
+        );
+        await expectLater(
+          service.renderTimeline(projectJson: {}, outputPath: 'out.mp4'),
+          throwsA(isA<Exception>().having((e) => e.toString(), 'msg', contains('timed out'))),
+        );
+        await expectLater(
+          service.getRenderJobStatus('job-1'),
+          throwsA(isA<Exception>().having((e) => e.toString(), 'msg', contains('timed out'))),
+        );
+        await expectLater(
+          service.cancelRenderJob('job-1'),
+          throwsA(isA<Exception>().having((e) => e.toString(), 'msg', contains('timed out'))),
+        );
+      } finally {
+        for (final r in openSockets) {
+          await r.close();
+        }
+        await server.close(force: true);
+      }
+    });
   });
+}
+
+class _StdinRecordingProcess implements Process {
+  final void Function(String line) onLine;
+  late final IOSink _stdinSink;
+
+  _StdinRecordingProcess({required this.onLine}) {
+    final controller = StreamController<List<int>>();
+    controller.stream.transform(utf8.decoder).listen((chunk) {
+      for (final line in chunk.split('\n')) {
+        final trimmed = line.trim();
+        if (trimmed.isNotEmpty) {
+          onLine(trimmed);
+        }
+      }
+    });
+    _stdinSink = IOSink(controller.sink);
+  }
+
+  @override
+  final int pid = 54321;
+
+  @override
+  Future<int> get exitCode => Future.value(0);
+
+  @override
+  final Stream<List<int>> stdout = const Stream.empty();
+
+  @override
+  final Stream<List<int>> stderr = const Stream.empty();
+
+  @override
+  IOSink get stdin => _stdinSink;
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) => true;
+}
+
+class _RecordingGuardian implements ProcessTreeGuardian {
+  final bool throwOnTerminate;
+  final List<int> attachedPids = [];
+  int terminateCalls = 0;
+
+  _RecordingGuardian({this.throwOnTerminate = false});
+
+  @override
+  bool attachProcess(Process process) {
+    attachedPids.add(process.pid);
+    return true;
+  }
+
+  @override
+  Future<ProcessTerminationResult> terminateAndWait(
+    Process process, {
+    Duration exitTimeout = const Duration(seconds: 3),
+  }) async {
+    terminateCalls++;
+    if (throwOnTerminate) {
+      throw StateError('Simulated termination failure');
+    }
+    process.kill();
+    final code = await process.exitCode.timeout(
+      exitTimeout,
+      onTimeout: () => -1,
+    );
+    return ProcessTerminationResult(
+      terminatedViaJobObject: true,
+      terminatedViaDirectKill: true,
+      exitCode: code,
+    );
+  }
 }
 
 class _TrackingProcess implements Process {
   int killCount = 0;
+  final bool alreadyExited;
+  final Completer<int> _exitCompleter = Completer<int>();
+
+  _TrackingProcess({this.alreadyExited = false}) {
+    if (alreadyExited) {
+      _exitCompleter.complete(0);
+    }
+  }
 
   @override
   final int pid = 99999;
 
   @override
-  final Future<int> exitCode = Future.value(0);
+  Future<int> get exitCode =>
+      alreadyExited ? _exitCompleter.future : Future.value(0);
 
   @override
   final Stream<List<int>> stdout = const Stream.empty();
@@ -975,6 +1523,9 @@ class _TrackingProcess implements Process {
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
     killCount++;
+    if (!_exitCompleter.isCompleted) {
+      _exitCompleter.complete(0);
+    }
     return true;
   }
 }

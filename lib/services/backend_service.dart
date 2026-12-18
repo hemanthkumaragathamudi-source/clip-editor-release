@@ -1,17 +1,36 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import '../models/analysis_models.dart';
 import '../models/transcript_item.dart';
+import 'media_tool_resolver.dart';
 import 'transcription_repository.dart';
+import 'windows_process_guardian.dart';
 
 enum BackendMode {
   none,
   managed,
   external,
+}
+
+/// Resolved filesystem paths for launching the managed Python backend.
+class BackendDeploymentPaths {
+  final String rootDirectory;
+  final String pythonExecutable;
+  final String mainScriptPath;
+  final bool isPackaged;
+
+  const BackendDeploymentPaths({
+    required this.rootDirectory,
+    required this.pythonExecutable,
+    required this.mainScriptPath,
+    required this.isPackaged,
+  });
 }
 
 typedef ProcessStarter = Future<Process> Function(
@@ -20,12 +39,54 @@ typedef ProcessStarter = Future<Process> Function(
 );
 
 class BackendService {
+  static const String authTokenHeader = 'X-Clip-Editor-Token';
+
+  static const Duration defaultTranscribeTimeout = Duration(minutes: 10);
+  static const Duration defaultAnalyzeHighlightsTimeout = Duration(minutes: 6);
+  static const Duration defaultExportClipsTimeout = Duration(minutes: 15);
+  static const Duration defaultRenderTimelineTimeout = Duration(seconds: 30);
+  static const Duration defaultRenderStatusTimeout = Duration(seconds: 10);
+  static const Duration defaultCancelRenderTimeout = Duration(seconds: 10);
+
+  final ProcessTreeGuardian Function()? _processGuardianFactory;
+  final bool _deliverAuthTokenViaStdinWhenInjected;
+  final Duration _transcribeTimeout;
+  final Duration _analyzeHighlightsTimeout;
+  final Duration _exportClipsTimeout;
+  final Duration _renderTimelineTimeout;
+  final Duration _renderStatusTimeout;
+  final Duration _cancelRenderTimeout;
+
+  BackendService({
+    @visibleForTesting ProcessTreeGuardian Function()? processGuardianFactory,
+    @visibleForTesting bool deliverAuthTokenViaStdinWhenInjected = false,
+    Duration transcribeTimeout = defaultTranscribeTimeout,
+    Duration analyzeHighlightsTimeout = defaultAnalyzeHighlightsTimeout,
+    Duration exportClipsTimeout = defaultExportClipsTimeout,
+    Duration renderTimelineTimeout = defaultRenderTimelineTimeout,
+    Duration renderStatusTimeout = defaultRenderStatusTimeout,
+    Duration cancelRenderTimeout = defaultCancelRenderTimeout,
+  })  : _processGuardianFactory = processGuardianFactory,
+        _deliverAuthTokenViaStdinWhenInjected =
+            deliverAuthTokenViaStdinWhenInjected,
+        _transcribeTimeout = transcribeTimeout,
+        _analyzeHighlightsTimeout = analyzeHighlightsTimeout,
+        _exportClipsTimeout = exportClipsTimeout,
+        _renderTimelineTimeout = renderTimelineTimeout,
+        _renderStatusTimeout = renderStatusTimeout,
+        _cancelRenderTimeout = cancelRenderTimeout;
+
   Process? _backendProcess;
+  ProcessTreeGuardian? _activeGuardian;
+  bool _usingInjectedProcess = false;
   int? _port;
   bool _isHealthy = false;
   String? _startupError;
+  String? _sessionToken;
   BackendMode _mode = BackendMode.none;
   Future<void>? _initFuture;
+  Future<void>? _stopFuture;
+  int _lifecycleEpoch = 0;
 
   bool get isHealthy => _isHealthy;
   int? get port => _port;
@@ -33,6 +94,12 @@ class BackendService {
   BackendMode get mode => _mode;
   bool get isManaged => _mode == BackendMode.managed;
   bool get isExternal => _mode == BackendMode.external;
+  @visibleForTesting
+  int? get backendProcessPid => _backendProcess?.pid;
+  @visibleForTesting
+  bool get isStopping => _stopFuture != null;
+  @visibleForTesting
+  bool get hasSessionToken => _sessionToken != null && _sessionToken!.isNotEmpty;
 
   @visibleForTesting
   set portForTesting(int p) {
@@ -42,10 +109,143 @@ class BackendService {
   }
 
   @visibleForTesting
+  set sessionTokenForTesting(String? token) {
+    _sessionToken = token;
+  }
+
+  @visibleForTesting
   set managedProcessForTesting(Process process) {
     _backendProcess = process;
+    _activeGuardian = null;
+    _usingInjectedProcess = true;
     _mode = BackendMode.managed;
     _isHealthy = true;
+  }
+
+  /// Returns candidate packaged Python paths inside [backendDirectory].
+  static List<String> getPackagedPythonCandidates({
+    required String backendDirectory,
+    bool? isWindows,
+  }) {
+    final windows = isWindows ?? Platform.isWindows;
+    final context = windows ? p.windows : p.posix;
+    if (windows) {
+      return [
+        context.join(backendDirectory, 'runtime', 'python.exe'),
+        context.join(backendDirectory, 'venv', 'Scripts', 'python.exe'),
+      ];
+    }
+    return [
+      context.join(backendDirectory, 'runtime', 'bin', 'python'),
+      context.join(backendDirectory, 'venv', 'bin', 'python'),
+    ];
+  }
+
+  /// Resolves backend runtime paths using executable-relative packaged layout
+  /// first, falling back to development workspace paths when running via
+  /// `flutter run` or `flutter test`.
+  BackendDeploymentPaths resolveBackendDeploymentPaths({
+    String? baseDirectory,
+    String? pythonExecutablePath,
+    String? executablePath,
+    String? currentDirectory,
+    bool? isWindows,
+  }) {
+    final windows = isWindows ?? Platform.isWindows;
+    final context = windows ? p.windows : p.posix;
+
+    if (baseDirectory != null || pythonExecutablePath != null) {
+      final base = baseDirectory ?? currentDirectory ?? Directory.current.path;
+      final resolvedPython =
+          pythonExecutablePath ??
+          resolvePythonExecutable(baseDirectory: base, isWindows: windows);
+      final mainPyPath = context.join(base, 'backend', 'main.py');
+      if (!File(mainPyPath).existsSync()) {
+        throw FileSystemException(
+          'Backend script not found at "$mainPyPath".',
+          mainPyPath,
+        );
+      }
+      return BackendDeploymentPaths(
+        rootDirectory: base,
+        pythonExecutable: resolvedPython,
+        mainScriptPath: mainPyPath,
+        isPackaged: false,
+      );
+    }
+
+    final resolvedExe = executablePath ?? Platform.resolvedExecutable;
+    final exeDir = context.dirname(resolvedExe);
+    final packagedBackendDir = context.join(exeDir, 'backend');
+    final packagedMainPy = context.join(packagedBackendDir, 'main.py');
+
+    if (File(packagedMainPy).existsSync()) {
+      for (final candidate in getPackagedPythonCandidates(
+        backendDirectory: packagedBackendDir,
+        isWindows: windows,
+      )) {
+        if (File(candidate).existsSync()) {
+          return BackendDeploymentPaths(
+            rootDirectory: exeDir,
+            pythonExecutable: candidate,
+            mainScriptPath: packagedMainPy,
+            isPackaged: true,
+          );
+        }
+      }
+      throw FileSystemException(
+        'Packaged Python runtime executable not found under "$packagedBackendDir".',
+        packagedMainPy,
+      );
+    }
+
+    final candidateDevRoots = <String>[
+      currentDirectory ?? Directory.current.path,
+    ];
+    var probeDir = exeDir;
+    for (int i = 0; i < 6; i++) {
+      final parent = context.dirname(probeDir);
+      if (parent == probeDir) break;
+      probeDir = parent;
+      if (!candidateDevRoots.contains(probeDir)) {
+        candidateDevRoots.add(probeDir);
+      }
+    }
+
+    for (final root in candidateDevRoots) {
+      final devMainPy = context.join(root, 'backend', 'main.py');
+      final devPython = getPythonExecutablePath(
+        baseDirectory: root,
+        isWindows: windows,
+      );
+      if (File(devMainPy).existsSync() && File(devPython).existsSync()) {
+        return BackendDeploymentPaths(
+          rootDirectory: root,
+          pythonExecutable: devPython,
+          mainScriptPath: devMainPy,
+          isPackaged: false,
+        );
+      }
+    }
+
+    final fallbackBase = currentDirectory ?? Directory.current.path;
+    final resolvedPython = resolvePythonExecutable(
+      baseDirectory: fallbackBase,
+      isWindows: windows,
+    );
+    final fallbackMainPy = context.join(fallbackBase, 'backend', 'main.py');
+    if (!File(fallbackMainPy).existsSync()) {
+      throw FileSystemException(
+        'Backend script not found at "$fallbackMainPy".',
+        fallbackMainPy,
+      );
+    }
+    return BackendDeploymentPaths(
+      rootDirectory: fallbackBase,
+      pythonExecutable: resolvedPython,
+      mainScriptPath: fallbackMainPy,
+      isPackaged: false,
+    );
   }
 
   /// Returns the expected Python executable path within the project virtual environment.
@@ -83,6 +283,24 @@ class BackendService {
     return pythonPath;
   }
 
+  String _generateSessionToken() {
+    final random = Random.secure();
+    final bytes = List<int>.generate(32, (_) => random.nextInt(256));
+    return base64UrlEncode(bytes).replaceAll('=', '');
+  }
+
+  Map<String, String> _buildAuthHeaders({Map<String, String>? extra}) {
+    final headers = <String, String>{};
+    if (extra != null) {
+      headers.addAll(extra);
+    }
+    final token = _sessionToken;
+    if (token != null && token.isNotEmpty) {
+      headers[authTokenHeader] = token;
+    }
+    return headers;
+  }
+
   /// Verifies whether a running backend on [port] is healthy and compatible with
   /// required endpoints (checks /health status 'ok' and /openapi.json contains /render-timeline).
   Future<bool> verifyBackendCompatibility(
@@ -97,13 +315,24 @@ class BackendService {
       final healthRes = await httpClient.get(healthUri).timeout(timeout);
       final isHealth200 = healthRes.statusCode == 200;
       bool isStatusOk = false;
+      bool authRequired = false;
       if (isHealth200) {
         try {
           final data = jsonDecode(healthRes.body);
           if (data is Map && data['status'] == 'ok') {
             isStatusOk = true;
+            authRequired = data['auth_required'] == true;
           }
         } catch (_) {}
+      }
+
+      if (!isStatusOk || authRequired) {
+        if (kDebugMode && authRequired) {
+          debugPrint(
+            '[BackendService] External backend on port $port requires session auth; starting managed backend instead.',
+          );
+        }
+        return false;
       }
 
       final openapiUri = Uri.parse('http://127.0.0.1:$port/openapi.json');
@@ -195,6 +424,7 @@ class BackendService {
     ProcessStarter? processStarter,
     http.Client? httpClient,
   }) async {
+    final startEpoch = _lifecycleEpoch;
     _startupError = null;
 
     if (checkExisting) {
@@ -208,12 +438,17 @@ class BackendService {
         defaultExternalPort,
         client: httpClient,
       );
+      if (startEpoch != _lifecycleEpoch) {
+        return;
+      }
 
       if (isCompatible) {
         _port = defaultExternalPort;
         _isHealthy = true;
         _mode = BackendMode.external;
         _backendProcess = null;
+        _activeGuardian = null;
+        _usingInjectedProcess = false;
         if (kDebugMode) {
           debugPrint(
             '[BackendService] Selected port: $_port. Backend ownership: externally adopted',
@@ -234,6 +469,7 @@ class BackendService {
       pythonExecutablePath: pythonExecutablePath,
       rethrowOnError: rethrowOnError,
       processStarter: processStarter,
+      expectedEpoch: startEpoch,
     );
   }
 
@@ -242,22 +478,26 @@ class BackendService {
     String? pythonExecutablePath,
     bool rethrowOnError = false,
     ProcessStarter? processStarter,
+    int? expectedEpoch,
   }) async {
+    final startEpoch = expectedEpoch ?? _lifecycleEpoch;
+    Process? spawnedProcess;
+    ProcessTreeGuardian? guardian;
+
     try {
       _startupError = null;
-      _port = await _getFreePort();
-
-      final base = baseDirectory ?? Directory.current.path;
-      final pythonPath = pythonExecutablePath ??
-          resolvePythonExecutable(baseDirectory: base);
-
-      final mainPyPath = p.join(base, 'backend', 'main.py');
-      if (!File(mainPyPath).existsSync()) {
-        throw FileSystemException(
-          'Backend script not found at "$mainPyPath".',
-          mainPyPath,
-        );
+      final freePort = await _getFreePort();
+      if (startEpoch != _lifecycleEpoch) {
+        return;
       }
+      _port = freePort;
+
+      final deployment = resolveBackendDeploymentPaths(
+        baseDirectory: baseDirectory,
+        pythonExecutablePath: pythonExecutablePath,
+      );
+      final pythonPath = deployment.pythonExecutable;
+      final mainPyPath = deployment.mainScriptPath;
 
       if (kDebugMode) {
         debugPrint(
@@ -265,29 +505,117 @@ class BackendService {
         );
       }
 
-      final starter = processStarter ?? Process.start;
-      _backendProcess = await starter(pythonPath, [
+      final backendEnv = processStarter == null
+          ? MediaToolResolver.buildBackendEnvironment()
+          : null;
+      final sessionToken = _generateSessionToken();
+      final useStdinAuth =
+          processStarter == null || _deliverAuthTokenViaStdinWhenInjected;
+      final launchArgs = <String>[
         mainPyPath,
         '--port',
         '$_port',
-      ]);
+        if (useStdinAuth) '--auth-token-stdin',
+      ];
+
+      if (processStarter != null) {
+        spawnedProcess = await processStarter(pythonPath, launchArgs);
+      } else {
+        spawnedProcess = await Process.start(
+          pythonPath,
+          launchArgs,
+          workingDirectory: p.dirname(mainPyPath),
+          environment: backendEnv,
+        );
+      }
+
+      if (useStdinAuth) {
+        try {
+          spawnedProcess.stdin.writeln(sessionToken);
+          await spawnedProcess.stdin.flush();
+          await spawnedProcess.stdin.close();
+        } catch (_) {}
+      }
+
+      final usingInjectedStarter = processStarter != null;
+      if (!usingInjectedStarter || _processGuardianFactory != null) {
+        guardian = _processGuardianFactory?.call() ?? WindowsProcessGuardian();
+        guardian.attachProcess(spawnedProcess);
+      }
+
+      if (startEpoch != _lifecycleEpoch) {
+        _sessionToken = null;
+        await _terminateProcessHandle(
+          spawnedProcess,
+          guardian: guardian,
+          allowGuardianTermination:
+              !usingInjectedStarter || _processGuardianFactory != null,
+        );
+        return;
+      }
+
+      _backendProcess = spawnedProcess;
+      _activeGuardian = guardian;
+      _usingInjectedProcess = usingInjectedStarter;
+      _sessionToken = sessionToken;
       _mode = BackendMode.managed;
 
-      _backendProcess?.stdout.transform(utf8.decoder).listen((data) {
-        if (kDebugMode) debugPrint('Backend stdout: $data');
-      });
-      _backendProcess?.stderr.transform(utf8.decoder).listen((data) {
-        if (kDebugMode) debugPrint('Backend stderr: $data');
-      });
+      spawnedProcess.stdout.transform(utf8.decoder).listen(
+        (data) {
+          if (kDebugMode) debugPrint('Backend stdout: $data');
+        },
+        onError: (_) {},
+      );
+      spawnedProcess.stderr.transform(utf8.decoder).listen(
+        (data) {
+          if (kDebugMode) debugPrint('Backend stderr: $data');
+        },
+        onError: (_) {},
+      );
 
       // Poll until healthy
-      bool success = await _waitForBackend();
+      final success = await _waitForBackend(
+        shouldAbort: () => startEpoch != _lifecycleEpoch,
+      );
+      if (startEpoch != _lifecycleEpoch) {
+        if (identical(_backendProcess, spawnedProcess)) {
+          _backendProcess = null;
+          _activeGuardian = null;
+          _usingInjectedProcess = false;
+          _sessionToken = null;
+        }
+        await _terminateProcessHandle(
+          spawnedProcess,
+          guardian: guardian,
+          allowGuardianTermination:
+              !usingInjectedStarter || _processGuardianFactory != null,
+        );
+        return;
+      }
+
       if (!success) {
-        if (kDebugMode) debugPrint('[BackendService] Managed backend failed to become healthy.');
+        if (kDebugMode) {
+          debugPrint(
+            '[BackendService] Managed backend failed to become healthy.',
+          );
+        }
         _startupError =
             'Backend process started on port $_port but failed to respond to health checks.';
         _isHealthy = false;
         _mode = BackendMode.none;
+        _port = null;
+        if (identical(_backendProcess, spawnedProcess)) {
+          _backendProcess = null;
+          _activeGuardian = null;
+          _usingInjectedProcess = false;
+          _sessionToken = null;
+        }
+        await _terminateProcessHandle(
+          spawnedProcess,
+          guardian: guardian,
+          allowGuardianTermination:
+              !usingInjectedStarter || _processGuardianFactory != null,
+        );
       } else {
         if (kDebugMode) {
           debugPrint(
@@ -296,14 +624,56 @@ class BackendService {
         }
       }
     } catch (e) {
+      if (spawnedProcess != null && identical(_backendProcess, spawnedProcess)) {
+        _backendProcess = null;
+        _activeGuardian = null;
+        _usingInjectedProcess = false;
+        _sessionToken = null;
+      }
+      if (spawnedProcess != null) {
+        await _terminateProcessHandle(
+          spawnedProcess,
+          guardian: guardian,
+          allowGuardianTermination:
+              processStarter == null || _processGuardianFactory != null,
+        );
+      }
       _startupError = e.toString();
-      if (kDebugMode) debugPrint('[BackendService] Failed to start managed backend: $e');
+      if (kDebugMode) {
+        debugPrint('[BackendService] Failed to start managed backend: $e');
+      }
       _isHealthy = false;
+      _port = null;
+      _sessionToken = null;
       _mode = BackendMode.none;
       if (rethrowOnError) {
         rethrow;
       }
     }
+  }
+
+  Future<void> _terminateProcessHandle(
+    Process process, {
+    ProcessTreeGuardian? guardian,
+    bool allowGuardianTermination = true,
+  }) async {
+    if (allowGuardianTermination && guardian != null) {
+      try {
+        await guardian.terminateAndWait(process);
+        return;
+      } catch (_) {}
+    }
+
+    try {
+      process.kill();
+    } catch (_) {}
+
+    try {
+      await process.exitCode.timeout(
+        const Duration(seconds: 3),
+        onTimeout: () => -1,
+      );
+    } catch (_) {}
   }
 
   Future<void> startBackend({
@@ -334,19 +704,59 @@ class BackendService {
     );
   }
 
-  Future<void> stopBackend() async {
-    if (_mode == BackendMode.managed && _backendProcess != null) {
-      if (kDebugMode) debugPrint('[BackendService] Stopping managed backend process...');
-      _backendProcess!.kill();
-      _backendProcess = null;
-    } else if (_mode == BackendMode.external) {
-      if (kDebugMode) {
-        debugPrint('[BackendService] Leaving external backend process running on port $_port.');
-      }
+  /// Idempotently stops an owned managed backend and any child processes.
+  /// Never terminates an externally adopted backend.
+  Future<void> stopBackend() {
+    _lifecycleEpoch++;
+    final activeStop = _stopFuture;
+    if (activeStop != null) {
+      return activeStop;
     }
+
+    late final Future<void> stopOp;
+    stopOp = _performStopBackend().whenComplete(() {
+      if (identical(_stopFuture, stopOp)) {
+        _stopFuture = null;
+      }
+    });
+    _stopFuture = stopOp;
+    return stopOp;
+  }
+
+  Future<void> _performStopBackend() async {
+    final mode = _mode;
+    final proc = _backendProcess;
+    final guardian = _activeGuardian;
+    final usingInjected = _usingInjectedProcess;
+
+    _backendProcess = null;
+    _activeGuardian = null;
+    _usingInjectedProcess = false;
+    _sessionToken = null;
     _isHealthy = false;
     _port = null;
     _mode = BackendMode.none;
+
+    if (mode == BackendMode.external) {
+      if (kDebugMode) {
+        debugPrint('[BackendService] Leaving external backend process running.');
+      }
+      return;
+    }
+
+    if (proc != null) {
+      if (kDebugMode) {
+        debugPrint(
+          '[BackendService] Stopping managed backend process tree (PID ${proc.pid})...',
+        );
+      }
+      await _terminateProcessHandle(
+        proc,
+        guardian: guardian,
+        allowGuardianTermination:
+            !usingInjected || _processGuardianFactory != null,
+      );
+    }
   }
 
   String _extractErrorMessage(http.Response response, String fallbackMessage) {
@@ -369,6 +779,18 @@ class BackendService {
     return '$fallbackMessage (HTTP ${response.statusCode})';
   }
 
+  Future<http.Response> _sendWithTimeout(
+    Future<http.Response> Function() requestFn, {
+    required Duration timeout,
+    required String operationLabel,
+  }) async {
+    try {
+      return await requestFn().timeout(timeout);
+    } on TimeoutException {
+      throw Exception('$operationLabel timed out after ${timeout.inSeconds}s.');
+    }
+  }
+
   // Exposed for testing
   Future<Map<String, dynamic>> transcribeVideo(
     String path, {
@@ -384,10 +806,14 @@ class BackendService {
       bodyData['api_key'] = apiKey;
     }
 
-    final response = await http.post(
-      uri,
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode(bodyData),
+    final response = await _sendWithTimeout(
+      () => http.post(
+        uri,
+        headers: _buildAuthHeaders(extra: {'Content-Type': 'application/json'}),
+        body: jsonEncode(bodyData),
+      ),
+      timeout: _transcribeTimeout,
+      operationLabel: 'Video transcription request',
     );
 
     if (response.statusCode == 200) {
@@ -448,10 +874,14 @@ class BackendService {
       bodyData['exclude_clips'] = excludeClips.map((e) => e.toJson()).toList();
     }
 
-    final response = await http.post(
-      uri,
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode(bodyData),
+    final response = await _sendWithTimeout(
+      () => http.post(
+        uri,
+        headers: _buildAuthHeaders(extra: {'Content-Type': 'application/json'}),
+        body: jsonEncode(bodyData),
+      ),
+      timeout: _analyzeHighlightsTimeout,
+      operationLabel: 'Highlight analysis request',
     );
 
     if (response.statusCode == 200) {
@@ -476,10 +906,14 @@ class BackendService {
 
     final bodyData = {'video_path': videoPath, 'clips': clips};
 
-    final response = await http.post(
-      uri,
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode(bodyData),
+    final response = await _sendWithTimeout(
+      () => http.post(
+        uri,
+        headers: _buildAuthHeaders(extra: {'Content-Type': 'application/json'}),
+        body: jsonEncode(bodyData),
+      ),
+      timeout: _exportClipsTimeout,
+      operationLabel: 'Clip export request',
     );
 
     if (response.statusCode == 200) {
@@ -523,10 +957,14 @@ class BackendService {
       debugPrint('[BackendService] POST $uri (overwrite: $overwrite)');
     }
 
-    final response = await http.post(
-      uri,
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode(bodyData),
+    final response = await _sendWithTimeout(
+      () => http.post(
+        uri,
+        headers: _buildAuthHeaders(extra: {'Content-Type': 'application/json'}),
+        body: jsonEncode(bodyData),
+      ),
+      timeout: _renderTimelineTimeout,
+      operationLabel: 'Timeline render start request',
     );
 
     if (kDebugMode) {
@@ -566,7 +1004,11 @@ class BackendService {
     if (kDebugMode) {
       debugPrint('[BackendService] GET $uri');
     }
-    final response = await http.get(uri);
+    final response = await _sendWithTimeout(
+      () => http.get(uri, headers: _buildAuthHeaders()),
+      timeout: _renderStatusTimeout,
+      operationLabel: 'Render status request',
+    );
 
     if (kDebugMode) {
       debugPrint(
@@ -607,7 +1049,11 @@ class BackendService {
     if (kDebugMode) {
       debugPrint('[BackendService] POST $uri');
     }
-    final response = await http.post(uri);
+    final response = await _sendWithTimeout(
+      () => http.post(uri, headers: _buildAuthHeaders()),
+      timeout: _cancelRenderTimeout,
+      operationLabel: 'Cancel render job request',
+    );
 
     if (kDebugMode) {
       debugPrint(
@@ -636,14 +1082,21 @@ class BackendService {
     int port, {
     int maxRetries = 10,
     Duration delay = const Duration(milliseconds: 500),
+    bool Function()? shouldAbort,
   }) async {
     final uri = Uri.parse('http://127.0.0.1:$port/health');
 
     for (int i = 0; i < maxRetries; i++) {
+      if (shouldAbort?.call() == true) {
+        return false;
+      }
       try {
         final response = await http
-            .get(uri)
+            .get(uri, headers: _buildAuthHeaders())
             .timeout(const Duration(seconds: 1));
+        if (shouldAbort?.call() == true) {
+          return false;
+        }
         if (response.statusCode == 200) {
           final data = jsonDecode(response.body);
           if (data['status'] == 'ok') {
@@ -654,6 +1107,9 @@ class BackendService {
       } catch (e) {
         // Ignored, try again
       }
+      if (shouldAbort?.call() == true) {
+        return false;
+      }
       await Future.delayed(delay);
     }
     return false;
@@ -662,9 +1118,15 @@ class BackendService {
   Future<bool> _waitForBackend({
     int maxRetries = 10,
     Duration delay = const Duration(milliseconds: 500),
+    bool Function()? shouldAbort,
   }) async {
     if (_port == null) return false;
-    return checkHealth(_port!, maxRetries: maxRetries, delay: delay);
+    return checkHealth(
+      _port!,
+      maxRetries: maxRetries,
+      delay: delay,
+      shouldAbort: shouldAbort,
+    );
   }
 
   Future<int> _getFreePort() async {
