@@ -139,7 +139,7 @@ if ($LASTEXITCODE -ge 8) {
 
 $SiteSrc = Join-Path $RepoRoot "backend\venv\Lib\site-packages"
 $SiteDst = Join-Path $RuntimeDst "site-packages"
-$ExcludeSiteDirs = @("__pycache__", "pytest", "_pytest", "pluggy", "iniconfig", "pip")
+$ExcludeSiteDirs = @("__pycache__", "pytest", "_pytest", "pluggy", "iniconfig", "pip", "pygments", "bandit", "pip_audit")
 $ExcludeSiteFiles = @("distutils-precedence.pth")
 $RobocopySiteArgs = @($SiteSrc, $SiteDst, "/E", "/NFL", "/NDL", "/NJH", "/NJS", "/NP", "/XD") + $ExcludeSiteDirs + @("/XF") + $ExcludeSiteFiles
 & robocopy @RobocopySiteArgs | Out-Null
@@ -150,6 +150,8 @@ Get-ChildItem -Path $SiteDst -Directory -Filter "pytest*" | Remove-Item -Recurse
 Get-ChildItem -Path $SiteDst -Directory -Filter "pip*" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 Get-ChildItem -Path $SiteDst -Directory -Filter "pluggy*" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 Get-ChildItem -Path $SiteDst -Directory -Filter "iniconfig*" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+Get-ChildItem -Path $SiteDst -Directory -Filter "pygments*" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+Get-ChildItem -Path $SiteDst -Directory -Filter "bandit*" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
 $PthPath = Join-Path $RuntimeDst "$PyTag._pth"
 $PthLines = @(
@@ -195,29 +197,49 @@ if ($BundleFfmpeg) {
     Write-Host "[4/5] Skipping GPLv3 FFmpeg bundling (pass -BundleFfmpeg to stage sidecar binaries into tools\ffmpeg\bin)."
 }
 
-$ReadmeText = @"
-Clip Editor — Windows Standalone Deployment Layout
-===================================================
+foreach ($RootDoc in @("LICENSE", "THIRD_PARTY_NOTICES.md")) {
+    $DocSrc = Join-Path $RepoRoot $RootDoc
+    if (Test-Path $DocSrc) {
+        Copy-Item -Path $DocSrc -Destination (Join-Path $TargetDir $RootDoc) -Force
+    }
+}
 
-Required structure:
-  clip_editor.exe
-  flutter_windows.dll + plugin DLLs (libmpv-2.dll, ANGLE, etc.)
-  data\
+$ReadmeText = @"
+Clip Editor — Windows Portable Release Quick Start
+==================================================
+
+This is a self-contained portable application folder (not a traditional MSI/EXE installer).
+Extract or keep all files together in one folder and launch `clip_editor.exe`.
+
+Directory structure:
+  clip_editor.exe          Desktop application executable
+  flutter_windows.dll      Flutter engine & plugin DLLs (libmpv-2.dll, ANGLE, etc.)
+  data\                    Flutter assets
+  LICENSE                  MIT License (Clip Editor source code)
+  THIRD_PARTY_NOTICES.md   Third-party dependency & native library notices
   backend\
     main.py
     timeline_renderer.py
     requirements.txt
-    runtime\
-      python.exe + isolated stdlib/site-packages ($PyTag._pth)
-  tools\ffmpeg\bin\  (optional sidecar for ffmpeg.exe + ffprobe.exe)
+    runtime\               Isolated Python runtime + site-packages ($PyTag._pth)
+  tools\ffmpeg\bin\        (Optional sidecar when packaged with -BundleFfmpeg)
 
-FFmpeg / ffprobe requirement:
-  Clip Editor searches for ffmpeg and ffprobe in this order:
-    1. CLIP_EDITOR_FFMPEG_PATH / CLIP_EDITOR_FFPROBE_PATH environment overrides
-    2. <AppDir>\tools\ffmpeg\bin\ffmpeg.exe (and ffprobe.exe)
-    3. System PATH (e.g. winget install Gyan.FFmpeg)
-  Note: Prebuilt full Gyan.FFmpeg binaries are GPLv3; external installation on PATH
-  is used by default unless packaged with -BundleFfmpeg alongside its LICENSE file.
+Quick Start:
+  1. Ensure FFmpeg (`ffmpeg.exe` and `ffprobe.exe`) is available on PATH
+     (for example: `winget install Gyan.FFmpeg`), placed under `tools\ffmpeg\bin\`,
+     or configured via `CLIP_EDITOR_FFMPEG_PATH` / `CLIP_EDITOR_FFPROBE_PATH`.
+  2. Double-click `clip_editor.exe` to launch.
+  3. (Optional) In AI Clip Studio -> Settings, enter your Groq API key (for
+     cloud Whisper speech-to-text) and/or Google Gemini API key (for AI
+     highlight suggestions). Keys are stored locally in Windows Credential
+     Manager and are never bundled with this package.
+  4. Clip exports save to `ClipEditorExports\` beside the source video; full
+     timeline exports default to your Windows `Videos` (or `Documents`) folder.
+
+Licensing Note:
+  Prebuilt Gyan.FFmpeg binaries are licensed under GNU GPL v3 and are NOT bundled
+  by default unless `-BundleFfmpeg` was passed when creating this package.
+  See LICENSE and THIRD_PARTY_NOTICES.md for full attribution and obligations.
 "@
 [System.IO.File]::WriteAllText((Join-Path $TargetDir "DEPLOYMENT_README.txt"), $ReadmeText, [System.Text.UTF8Encoding]::new($false))
 
@@ -228,7 +250,7 @@ $HelpOutput = & $PackagedPython $PackagedMain --help
 if ($LASTEXITCODE -ne 0) {
     throw "Standalone packaged backend CLI verification failed."
 }
-$VerifyOutput = & $PackagedPython -c "import sys; print('PACKAGED_RUNTIME_OK', sys.prefix)"
+$VerifyOutput = & $PackagedPython -c "import sys, fastapi, uvicorn, httpx, pydantic; from google import genai; print('PACKAGED_RUNTIME_OK', sys.prefix)"
 if ($LASTEXITCODE -ne 0) {
     throw "Standalone packaged Python runtime verification failed."
 }
