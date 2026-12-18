@@ -1308,7 +1308,7 @@ def test_analyze_highlights_closes_client_on_success():
 def _completed_version(cmd, version="7.1.0"):
     import subprocess
 
-    exe_name = os.path.basename(cmd[0]).lower()
+    exe_name = str(cmd[0]).replace("\\", "/").rsplit("/", 1)[-1].lower()
     tool = "ffmpeg" if "ffmpeg" in exe_name else "ffprobe"
     return subprocess.CompletedProcess(
         args=cmd,
@@ -1749,7 +1749,7 @@ def test_health_independent_tool_failure_hides_paths_and_stderr(failing_tool):
         return f"{secret_path_prefix}\\{name}.exe"
 
     def fake_run(cmd, **kwargs):
-        exe_name = os.path.basename(cmd[0]).lower()
+        exe_name = str(cmd[0]).replace("\\", "/").rsplit("/", 1)[-1].lower()
         tool = "ffmpeg" if "ffmpeg" in exe_name else "ffprobe"
         if tool == failing_tool:
             return subprocess.CompletedProcess(
